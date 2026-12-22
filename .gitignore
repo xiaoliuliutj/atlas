@@ -1,0 +1,7 @@
+target/
+**/.atlas/facts/
+**/.atlas/model/
+atlas-demo/sample-mixed/.atlas/
+.idea/
+*.iml
+.DS_Store

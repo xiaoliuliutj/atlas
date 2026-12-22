@@ -1,3 +1,193 @@
 # 星图 Atlas
 
-AI 外接上下文库 —— 依附项目的即插即用代码分析器（Demo v0.1）。
+> 北极星 Polaris 体系下的 **AI 外接上下文库**（Demo v0.1）。
+> 依附项目的即插即用分析器：一个 fat jar + 项目内 `.atlas/` 目录，扫描 Java / Spring 项目，产出结构 / 层 / 通用组件 / 业务流 / 证据，并通过 HTTP 与 MCP（stdio）提供给任意 AI 客户端。
+> 独立于 Jarvis：纯 JVM（JDK 17+），无 Node / Electron 依赖，不上传任何代码。
+
+## 快速开始
+
+```bash
+# 构建（JDK 17+）
+mvn -DskipTests package          # 产物: atlas-cli/target/atlas.jar
+
+# 在任意 Java 项目根目录
+atlas init                       # 生成 .atlas/config.yaml + overrides.yaml
+atlas scan                       # 扫描并生成 .atlas/model/{graph.json,flows.json}
+atlas flows list                 # 列出业务流
+atlas flows show <id[,id2]>      # 单条 / 多条（并集）业务流详情
+atlas node <id>                  # 节点（实体/组件）详情
+atlas serve                      # 本地 HTTP API + 只读看板：http://127.0.0.1:47890/
+atlas mcp                        # MCP stdio 服务（AI 客户端直接接入）
+```
+
+无 jar 时可用 `bin/atlas` / `bin/atlas.cmd`（自动指向 `atlas-cli/target/atlas.jar`，并强制 UTF-8 输出）。
+
+### 接到 AI 客户端（MCP）
+
+```json
+{
+  "mcp": {
+    "command": "atlas",
+    "args": ["mcp", "--project", "<你的项目路径>"]
+  }
+}
+```
+
+MCP 工具（v0 草案）：`atlas_overview`、`atlas_list_flows`、`atlas_get_flow`、`atlas_get_node`、`atlas_search`、`atlas_get_context`。
+
+## 项目内目录（`.atlas/`）
+
+```
+<project>/.atlas/
+  config.yaml        # 项目级配置（可提交）
+  overrides.yaml     # 人工修正（可提交）
+  .gitignore         # 忽略 facts/ model/
+  facts/*.jsonl      # entities / edges / components / resources / calls / files
+  model/graph.json   # 统一图模型（实体、边、组件、资源、语言覆盖）
+  model/flows.json   # 业务流
+  model/index.json   # 统计索引
+```
+
+## 模块结构（Maven 多模块）
+
+```
+atlas/
+  atlas-spi/        语言适配器 & 框架适配器 SPI、统一事实 schema、配置/覆盖模型
+  atlas-contract/   API DTO（v0 草案；AI 接入时冻结）
+  atlas-core/       LayerClassifier（层分类）、FlowDeriver（业务流推导/跨服务映射）
+  atlas-lang-java/  Java 语言适配器（JavaParser 源码级解析：实体/调用/注解/Javadoc/常量）
+  atlas-spring/     Spring 框架适配器（MVC / Gateway / Feign / MyBatis / MQ / Scheduled）
+  atlas-store/      .atlas 读写（YAML 配置/覆盖、JSONL facts、JSON model）
+  atlas-server/     AtlasService + HTTP API（JDK HttpServer）+ MCP stdio
+  atlas-cli/        picocli CLI（init / scan / flows / node / serve / mcp）
+  atlas-demo/       夹具与示例（sample-mixed、sample-external、外部适配器示例）
+  bin/              atlas / atlas.cmd 启动脚本
+```
+
+## 扫描流水线
+
+1. 收集文件并应用排除规则（`target/`、`build/`、`node_modules/`、`.git/`、`.atlas/`、`*Test.java` 等）
+2. 语言适配器（ServiceLoader SPI）认领并解析 → 统一 facts（`CodeEntity` / `RawEdge` / `RawCall`）
+3. 外部适配器（`adapters.external` 子进程 JSONL 协议）补充其他语言事实
+4. 层/角色分类 + `overrides.yaml` 人工覆盖
+5. 框架适配器抽取通用组件与资源
+6. 业务流推导（确定性代码）
+7. 落盘 `.atlas/facts/*.jsonl` 与 `.atlas/model/*.json`
+
+### 层分类规则（Java / Spring，注解 + 包路径 + 命名 + 置信度）
+
+| 层 | 典型信号 | 默认呈现 |
+|---|---|---|
+| ENTRY | `@RestController/@Controller`、Spring MVC 映射方法、`@FeignClient`、MQ 监听、`@Scheduled` | 入口组件 + 业务节点（handler） |
+| APPLICATION | `@Service`、`service/impl` 包、`*ServiceImpl/*AppService` | 业务节点 |
+| DOMAIN | `domain` 包下的领域服务/模型 | 业务节点（领域模型访问器自动跳过） |
+| INFRASTRUCTURE | `@Mapper`、`mapper/dao/repository` 包、Feign 接口 | 折叠为通用组件 |
+| SUPPORT | `util/common/config/dto/vo/aspect/filter`、`@Configuration`、生成代码、测试 | 穿透不展示 |
+| UNCLASSIFIED | 规则未命中 | 保留证据，人工/AI 可覆盖 |
+
+### 通用组件（Spring 适配器）
+
+- `http_endpoint`：`@RestController` + `@RequestMapping/@GetMapping/...`（合并类与方法路径）；作为业务流种子
+- `rpc`：`@FeignClient`（解析 `value/name`、`path` + 方法映射）；跨服务按「HTTP 方法 + 路径」映射到目标服务入口，生成子流引用
+- `db`：MyBatis Mapper 方法；表名来自 Mapper XML（含 `<sql>` 片段聚合）或 `@Select/@Insert/@Update/@Delete` SQL；输出 `read/write`
+- `mq`：`@RabbitListener/@KafkaListener/@RocketMQMessageListener/@JmsListener`（消费）；`*Template.send/convertAndSend/syncSend` 等调用（生产）
+- `scheduler`：`@Scheduled(cron/fixedRate/fixedDelay)`
+- `gateway`：本地 YAML 中的 `spring.cloud.gateway.routes`（id/uri/predicates/filters）
+- 资源：`table:*`、`topic:*`
+
+### 业务流推导
+
+- 种子：每个 `http_endpoint`、`mq_consumer`、`scheduler` 组件
+- 从 handler 方法沿 `calls` 边走：支撑/未分类层穿透但不展示；通用组件（rpc/db/mq）折叠为节点；应用/领域层方法作为业务节点
+- 多个入口命中同一 handler 方法 → 合并为同一流（aliases）
+- 流名：方法 Javadoc 首行 / `@Operation(summary)` / `@ApiOperation` / 兜底触发名
+- 业务域：写资源指纹主表（无表则服务名）；读/写按是否写表或发消息判定
+- 共享节点不复制：全局一份图，通过 `flowRefs`（node → flowIds）多对多归属
+- 标注常量解析：`@FeignClient(value = ServiceNameConstants.FILE_SERVICE)` 会解析静态字符串常量
+- 所有结论带 `evidence`（file:line + rule）与 `confidence`
+
+### 配置示例
+
+`.atlas/config.yaml`（`atlas init` 生成）：
+
+```yaml
+version: 0
+project: { name: "", build: auto }
+languages: ["auto"]        # auto 按特征文件探测；v0.1 内置 java
+frameworks: ["auto"]       # v0.1 内置 spring
+adapters:
+  external: []             # 预留：外部语言适配器命令（子进程 JSONL 协议）
+scan:
+  roots: ["."]
+  exclude: ["**/target/**", "**/build/**", "**/generated/**", "**/*Test.java", "**/node_modules/**", "**/.git/**", "**/.atlas/**"]
+server: { host: 127.0.0.1, port: 47890 }
+ai: { enabled: false, provider: "", promptVersion: "" }   # 预留，AI 接入时定稿
+```
+
+`.atlas/overrides.yaml`：
+
+```yaml
+version: 0
+layers: {}              # entityId: "APPLICATION" 或 "APPLICATION:role"
+flows:
+  rename: {}            # flowId: 新名称
+  merge: []             # [[flowIdA, flowIdB], ...]
+  hide: []
+hide: []
+```
+
+## 多语言与混合语言
+
+- 统一事实 schema：实体带 `lang`，位置统一 `file:line`，关系 kind 通用（calls/extends/implements/contains...）
+- 外部适配器协议 `adapters.external`：命令在项目根目录执行（env `ATLAS_PROJECT`），stdout 每行一个 JSON 对象：
+  ```json
+  {"type":"file","data":{"path":"scripts/report.py","lang":"python","parsed":true}}
+  {"type":"entity","data":{"id":"class:scripts/report.py#summarize","kind":"function","name":"summarize","qualifiedName":"scripts/report.py:summarize","service":"external-python","lang":"python","layer":"UNCLASSIFIED","location":"scripts/report.py:5","confidence":0.5}}
+  ```
+  支持 `entity / edge / call / file / service / constant` 六种行。示例见 `atlas-demo/external-adapter-demo.mjs` 与 `atlas-demo/sample-external`。
+- 混合语言项目：未实现适配器的语言文件计入 `unparsed`（`overview.languages[]`），Java 部分照常建模；跨语言连接只走通用组件映射（HTTP / RPC / MQ / DB），不猜同名调用
+- JVM 语言接入：实现 `com.atlas.spi.LanguageAdapter` 并通过 `ServiceLoader` 注册（`atlas-spi` 测试里有 `FakeLangAdapter` 验证）
+
+## HTTP API（v0 草案，`127.0.0.1:47890/api/v0`）
+
+| 接口 | 用途 |
+|---|---|
+| `GET /overview` | 项目总览（services / languages 含 unparsed / 组件统计 / 流统计） |
+| `GET /flows?domain=&kind=&readWrite=&ids=` | 业务流列表 |
+| `GET /flows/{id}` | 单条流详情（实体、组件、边、证据） |
+| `GET /flows/graph?ids=a,b` | 全部 / 部分观察并集子图（含共享节点标记） |
+| `GET /nodes/{id}` | 节点详情（所属流、证据、源码位置） |
+| `GET /components?kind=&service=` | 通用组件列表 |
+| `GET /search?q=` | 检索流 / 实体 / 组件 / 资源 |
+| `GET /context?ids=` | 给 AI 的上下文包（预留，`TODO(AI接入定稿)`） |
+| `POST /rescan` | 同步重扫并刷新内存模型 |
+
+所有响应：`{"v":"0","data":...}`；`/` 提供只读静态看板页（总览 + 业务流列表 + 详情 JSON）。
+
+## Demo 验证
+
+已验证：
+
+- **主测试项目**：`E:\lhx\atlas-test-projects\mall`（GitHub `macrozheng/mall`，524 个 Java 文件 / **85,204 行 Java**）
+  - `atlas scan` 耗时 ~3.3s；实体 4,770（方法 4,159）｜边 6,832｜组件 1,163（http_endpoint 246、db 915、mq 1、scheduler 1）｜业务流 247｜资源 77
+  - 最大流示例：`POST /order/generateOrder`（Javadoc 名为「根据购物车信息生成订单」，46 个业务节点、17 个折叠组件、69 条边）
+  - 流名已从 `@Operation(summary)` / Javadoc 提取为中文；domains 为 42 张表/服务
+- **微服务测试项目**：`E:\lhx\atlas-test-projects\ruoyi-cloud`（`yangzongzhuan/RuoYi-Cloud`，274 个 Java 文件 / 32,612 行）
+  - 16 个服务｜实体 2,335（方法 1,988）｜组件 310（http_endpoint 137、rpc 7、db 166）｜业务流 136｜资源 22
+  - 7 个 Feign 组件解析出 `targetService` 并映射到目标服务入口；6 条跨服务流生成 `subflows`
+- **混合语言夹具**：`atlas-demo/sample-mixed`（Java/Spring + TS/Vue/Python）
+  - java 9 文件全部解析；vue 1 / typescript 1 / python 1 计为 `unparsed`
+  - 组件 12：http_endpoint 3、rpc 1、db 4、mq 2、scheduler 1、gateway 1；业务流 5
+  - `flowGraph(create, createV2)` 并集子图检测出共享节点（`OrderAppService.createOrder` 等）
+- **外部子进程适配器夹具**：`atlas-demo/sample-external`（Node 脚本解析 Python）
+  - python 文件 parsed 1 / unparsed 0，产出 function 实体
+- **测试**：`mvn test` 通过（`SpiDiscoveryTest`、`SampleMixedTest`）
+- 已验证：CLI（init/scan/flows list/flows show/node）、HTTP 9 接口 + 静态页 + `/rescan`、MCP stdio（initialize/tools/list/tools/call，6 个工具）
+
+## 留待 AI 接入时定稿
+
+- `/context` 上下文包的字段与粒度（给 AI 喂什么）
+- AI 标注（命名润色 / 分类建议 / 摘要）的触发与存储
+- MCP 工具最终命名与参数（v0 已按上述跑通）
+- `ai:` 配置段与 prompt 版本管理
+- 更多语言适配器（Kotlin/Go/TS/Python…）与更多框架适配器

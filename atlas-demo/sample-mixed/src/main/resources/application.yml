@@ -1,0 +1,14 @@
+spring:
+  application:
+    name: order-service
+  cloud:
+    gateway:
+      routes:
+        - id: order-route
+          uri: lb://order-service
+          predicates:
+            - Path=/api/orders/**
+          filters:
+            - StripPrefix=1
+server:
+  port: 8081

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.demo.order.infra.OrderMapper">
+  <sql id="cols">id, status, amount</sql>
+  <select id="selectById" resultType="com.demo.order.model.Order">
+    select <include refid="cols"/> from orders where id = #{id}
+  </select>
+  <insert id="insert">
+    insert into orders (id, status, amount) values (#{id}, 'NEW', #{amount})
+  </insert>
+  <update id="markPaid">
+    update orders set status = 'PAID' where id = #{orderId}
+  </update>
+  <update id="closeExpired">
+    update orders set status = 'CLOSED' where created_at &lt; now()
+  </update>
+</mapper>

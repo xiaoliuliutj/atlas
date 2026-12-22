@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 星图 Atlas launcher (JDK 17+)
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+JAR="${ATLAS_JAR:-$DIR/../atlas-cli/target/atlas.jar}"
+if [ ! -f "$JAR" ]; then
+  echo "atlas.jar not found: $JAR (run: mvn -DskipTests package)" >&2
+  exit 1
+fi
+exec java -Dstdout.encoding=UTF-8 -Dfile.encoding=UTF-8 -jar "$JAR" "$@"

@@ -1,0 +1,11 @@
+version: 0
+project:
+  name: sample-external
+  build: auto
+languages:
+  - auto
+frameworks:
+  - auto
+adapters:
+  external:
+    - node ../external-adapter-demo.mjs
