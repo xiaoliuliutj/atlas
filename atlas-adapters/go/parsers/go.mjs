@@ -793,6 +793,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
         }
         const initText = values[i]?.text || ''
         if (ctx.varInits && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$/.test(initText)) ctx.varInits.set(names[i].text, initText)
+        ctx.varInitNodes?.set(names[i].text, values[i] || null)
       }
       return
     }
@@ -815,6 +816,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
           }
           const initTextV = values[i]?.text || ''
           if (ctx.varInits && /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)+$/.test(initTextV)) ctx.varInits.set(names[i], initTextV)
+          ctx.varInitNodes?.set(names[i], values[i] || null)
         }
       }
     }
@@ -857,6 +859,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
     const typeMetas = new Map(ctx.typeMetas || [])
     const valueParts = new Map(ctx.valueParts || [])
     const varInits = new Map(ctx.varInits || [])
+    const varInitNodes = new Map(ctx.varInitNodes || [])
     for (const param of parameterInfo(node.childForFieldName('parameters'))) {
       if (!param.name) continue
       rawTypes.set(param.name, param.type)
@@ -877,6 +880,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
       typeMetas,
       valueParts,
       varInits,
+      varInitNodes,
       valuePatterns: new Map(ctx.valuePatterns || []),
       topicVars: new Map(ctx.topicVars || []),
       topicLists: new Map(ctx.topicLists || []),
@@ -1159,6 +1163,19 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
     }
   }
 
+  /**
+   * 局部变量初始化的结构化信息：
+   * 调用 → 被调符号（initCallee，外部封装识别用）；复合字面量 → 参数化结构（initArg，map 注册识别用）
+   */
+  function initInfo(name, ctx, depth = 1) {
+    if (depth > 1) return {}
+    const node = ctx.varInitNodes?.get(name)
+    if (!node) return {}
+    if (node.type === 'call_expression') return { initCallee: describeCallee(node.childForFieldName('function')) }
+    if (node.type === 'composite_literal') return { initArg: argInfo(node, ctx, 1) }
+    return {}
+  }
+
   function describeExpr(expr, ctx) {
     if (!expr) return null
     if (expr.type === 'parenthesized_expression') return describeExpr(expr.namedChildren?.[0], ctx)
@@ -1169,6 +1186,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
         type: ctx.types?.get(expr.text) || meta?.type || '',
         rawType: ctx.rawTypes?.get(expr.text) || meta?.rawType || '',
         importSource: meta?.importSource || qualifierImport(ctx.rawTypes?.get(expr.text) || meta?.rawType || '', ctx),
+        ...initInfo(expr.text, ctx, 1),
       }
     }
     if (expr.type === 'selector_expression') return describeSelector(expr, ctx)
@@ -1183,7 +1201,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
   function argInfo(node, ctx, depth = 0) {
     if (!node) return { kind: 'other', text: '', parts: [] }
     let n = node
-    while (n && (n.type === 'variadic_argument' || n.type === 'parenthesized_expression')) n = n.namedChildren?.[0]
+    while (n && (n.type === 'variadic_argument' || n.type === 'parenthesized_expression' || n.type === 'literal_element')) n = n.namedChildren?.[0]
     const text = truncate(n?.text || '', 160)
     if (!n) return { kind: 'other', text, parts: [] }
     const parts = depth <= 2 ? exprParts(n, ctx) : []
@@ -1201,6 +1219,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
         localRawType: ctx.rawTypes?.get(n.text) || meta?.rawType || '',
         localImportSource: meta?.importSource || '',
         localInit: ctx.varInits?.get(n.text) || '',
+        ...initInfo(n.text, ctx, depth),
       })
     }
     if (n.type === 'selector_expression') {
@@ -1456,6 +1475,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
       typeMetas: rootTypeMetas,
       valueParts: new Map(),
       varInits: new Map(),
+      varInitNodes: new Map(),
       valuePatterns: new Map(),
       topicVars: new Map(),
       topicLists: new Map(),

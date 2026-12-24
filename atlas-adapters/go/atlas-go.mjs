@@ -20,6 +20,8 @@ import { analyzeRoutes } from './analyzers/routes.mjs';
 import { analyzeDataAccess } from './analyzers/dataaccess.mjs';
 import { analyzeMessaging } from './analyzers/messaging.mjs';
 import { analyzeEntries } from './analyzers/entries.mjs';
+import { CONVENTIONS_FILE, createCoverage, layerPrior, loadConventions, symbolRuleFor } from './conventions.mjs';
+import { consumerMatchers, dataAccessAdapters, facadesOf, producerAdapters, schedulerAdapters, wrappersOf } from './adapters/conventions.mjs';
 
 const ROOT = process.env.ATLAS_PROJECT || process.cwd();
 const SKIP_DIRS = new Set(['vendor', '.git', 'node_modules', '.atlas', 'kitex_gen', 'testdata']);
@@ -100,6 +102,22 @@ function kitexServiceOfDir(dir) {
 // ---------- 1) 两遍解析：第一遍收集包级声明（常量/结构体字段/包级变量） ----------
 const modulePath = readGoModule();
 const service = modulePath ? modulePath.split('/').pop() : (path.basename(ROOT) || 'go-project');
+
+// 约定：AI 层的输出、代码层的输入。有项目约定时目录分层以约定为准（未覆盖的目录不再套内置规则）
+const conv = loadConventions(ROOT);
+const conventions = conv.conventions;
+const coverage = createCoverage(conventions, conv.exists ? CONVENTIONS_FILE : '');
+for (const w of conv.warnings) console.error(`[atlas-go] 约定告警: ${w}`);
+
+function layerOf(rel, name, recv) {
+  const rule = symbolRuleFor(conventions, { name, receiverType: recv });
+  if (rule && rule.layer) return { layer: rule.layer, role: rule.role || '' };
+  if (conventions.layers.length) {
+    const p = layerPrior(conventions, rel);
+    return p ? { layer: p.layer, role: p.role } : { layer: 'UNCLASSIFIED', role: '' };
+  }
+  return { layer: guessLayer(rel), role: '' };
+}
 const files = walk(ROOT, []).sort();
 
 const sources = new Map();
@@ -185,7 +203,7 @@ for (const r of results) {
     const recv = String(attrs.receiverType || attrs.parentType || '').replace(/^\*/, '');
     let qn = pkg ? `${pkg}.${e.name}` : e.name;
     if (kind === 'method' && recv) qn = `${pkg}.${recv}.${e.name}`;
-    const layer = guessLayer(e.file_path);
+    const L = layerOf(e.file_path, e.name, recv);
     const ent = {
       id,
       kind,
@@ -195,8 +213,8 @@ for (const r of results) {
       service,
       module: dir,
       lang: 'go',
-      layer,
-      role: kind === 'method' ? 'go_method' : (kind === 'function' ? 'go_function' : `go_${kind}`),
+      layer: L.layer,
+      role: L.role || (kind === 'method' ? 'go_method' : (kind === 'function' ? 'go_function' : `go_${kind}`)),
       flowRole: kind === 'method' || kind === 'function' ? 'callable' : (kind === 'struct' || kind === 'interface' ? 'type' : 'value'),
       location: `${e.file_path}:${e.start_line || 1}`,
       annotations: [],
@@ -404,8 +422,16 @@ const aiAnn = readJsonFile(path.join(ROOT, '.atlas/ai/annotations.json'));
 const rules = Array.isArray(aiAnn?.rules) ? aiAnn.rules : [];
 
 const index = buildIndex(ROOT, results, entities, { extraRoots, externalConstants });
-const resolver = createResolver(index);
+const resolver = createResolver(index, { wrappers: wrappersOf(conventions), facades: facadesOf(conventions), coverage });
 const adapters = await loadAdapters();
+// 约定生成的适配器与插件适配器走同一条路：约定优先，同 id 时约定覆盖内置插件
+const withConventions = (plugins, convAdapters) => {
+  const ids = new Set(convAdapters.map((a) => a.id));
+  return [...convAdapters, ...plugins.filter((p) => !ids.has(p.id))];
+};
+adapters.dataaccess = withConventions(adapters.dataaccess, dataAccessAdapters(conventions, coverage));
+adapters.messaging = withConventions(adapters.messaging, producerAdapters(conventions, coverage));
+adapters.entry = withConventions(adapters.entry, schedulerAdapters(conventions, coverage));
 
 const outComponents = new Map();
 const outEntries = [];
@@ -460,6 +486,9 @@ const analyzerCtx = {
   entityById: index.entityById,
   reverseCallers,
   addComponent, addEntry, addResource, addUnresolved,
+  conventions,
+  coverage,
+  conventionConsumers: consumerMatchers(conventions, coverage),
 };
 
 analyzeRoutes(analyzerCtx);
@@ -467,9 +496,48 @@ analyzeDataAccess(analyzerCtx);
 analyzeMessaging(analyzerCtx);
 analyzeEntries(analyzerCtx);
 
+// 6.4 约定里的显式入口（规则表达不了的入口，由 AI 层逐个列出）
+for (const e of conventions.entries || []) {
+  // handler 写法：完整实体 id（go:func:path#Recv.name）、path#Recv.name 或 path#name
+  const rawHandler = String(e.handler || '');
+  const handlerId = [rawHandler, 'go:' + rawHandler, 'go:func:' + rawHandler].find((id) => byId.has(id)) || 'go:func:' + rawHandler;
+  const ent = byId.get(handlerId);
+  if (!ent) {
+    addUnresolved({
+      kind: 'entry_binding',
+      file: String(e.handler || '').split('#')[0],
+      line: 0,
+      expression: String(e.handler || ''),
+      detail: '约定 entries 里的 handler 不存在（可能已重命名或删除）',
+    });
+    continue;
+  }
+  const kind = e.kind === 'mq' ? 'mq' : (e.kind === 'http' ? 'http_endpoint' : 'scheduler');
+  const attrs = { handlerEntityId: handlerId, source: 'go', conventionEntry: true };
+  if (kind === 'scheduler') Object.assign(attrs, { schedule: e.schedule || 'cron', cron: e.schedule || 'cron' });
+  if (kind === 'mq') Object.assign(attrs, { topic: e.topic || '?', direction: 'consume' });
+  if (kind === 'http_endpoint') Object.assign(attrs, { httpMethod: e.method || 'ANY', path: e.path || '/' });
+  const compId = 'go-entry-' + hash8(service + '|' + kind + '|' + handlerId);
+  addComponent({
+    id: compId,
+    kind,
+    framework: 'go',
+    name: e.name || ent.name,
+    service,
+    attributes: attrs,
+    implRefs: [handlerId],
+    evidence: [{ file: ent.location.split(':')[0], line: Number(ent.location.split(':')[1]) || 0, rule: 'go:convention-entry', detail: e.name || ent.name }],
+    location: ent.location,
+    confidence: 0.7,
+  });
+  addEntry(compId);
+  coverage.bump('entries', e.name || ent.name);
+}
+
 for (const comp of outComponents.values()) emit('component', comp);
 for (const id of outEntries) emit('entry', id);
 for (const res of outResources.values()) emit('resource', res);
 for (const u of outUnresolved.values()) emit('unresolved', u);
+if (conv.exists) emit('coverage', coverage.snapshot());
 
-console.error(`[atlas-go] files=${results.length} entities=${entities.length} components=${outComponents.size} entries=${outEntries.length} unresolved=${outUnresolved.size}`);
+console.error(`[atlas-go] files=${results.length} entities=${entities.length} components=${outComponents.size} entries=${outEntries.length} unresolved=${outUnresolved.size} conventions=${conv.exists ? 'project' : 'builtin'}`);

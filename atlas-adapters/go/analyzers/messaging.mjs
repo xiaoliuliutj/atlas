@@ -13,7 +13,7 @@ function skipTopicArgName(label) {
 }
 
 export function analyzeMessaging(ctx) {
-  const { results, index, resolver, adapters, service, hash8, addComponent, addEntry, addResource, addUnresolved, entityById, reverseCallers, rules } = ctx
+  const { results, index, resolver, adapters, service, hash8, addComponent, addEntry, addResource, addUnresolved, entityById, reverseCallers, rules, conventionConsumers, coverage } = ctx
   const msgAdapters = adapters.messaging || []
   const clientAdapters = msgAdapters.filter((a) => a.hasClientTypes)
   const registrar = msgAdapters.find((a) => a.isFallback)
@@ -82,6 +82,69 @@ export function analyzeMessaging(ctx) {
     }
     if (ambiguous) return { found: false, ambiguous: true, candidates: ambiguous.candidates || [], reason: ambiguous.reason || '', arg: ambiguous.arg }
     return { found: false, ambiguous: false }
+  }
+
+  // ---- 约定驱动的消费注册（messaging.consumers） ----
+  function topicOfArg(arg, file) {
+    if (!arg) return null
+    const r = resolver.resolveParts(arg.parts || [], file)
+    if (!r.parts.length) return null
+    return { value: r.resolved ? r.value : null, parts: r.parts, arg }
+  }
+
+  function handlerOfArg(arg, file) {
+    if (!arg) return { found: false, ambiguous: false }
+    const r = resolver.resolveCallable(arg, { file, dir: dirOfFile(index, file) })
+    if (r.status === 'resolved') return { found: true, entityId: r.entityId, arg }
+    if (r.status === 'ambiguous') return { found: false, ambiguous: true, candidates: r.candidates || [], reason: r.reason || '', arg }
+    return { found: false, ambiguous: false, arg, reason: r.reason || '' }
+  }
+
+  /** map[topic]handler：直接是复合字面量，或变量初始化为复合字面量 */
+  function mapEntriesOf(arg) {
+    const lit = arg?.kind === 'composite' ? arg : (arg?.kind === 'identifier' ? arg.initArg : null)
+    if (!lit || !lit.keyed) return null
+    const entries = Object.entries(lit.keyed)
+    return entries.length ? entries : null
+  }
+
+  function handleConventionConsumer(site, conv) {
+    const file = site.file
+    const args = site.args || []
+    const adapterId = `convention:${conv.id}`
+    const pick = (i) => args[i >= 0 ? i : args.length + i]
+    if (conv.shape === 'map') {
+      const entries = mapEntriesOf(pick(conv.handlerArg))
+      if (!entries) {
+        addUnresolved({
+          kind: 'consumer_registration',
+          file,
+          line: site.line || 0,
+          expression: site.text,
+          detail: `约定 ${conv.id} 期望 map[topic]handler 参数，未找到 map 字面量`,
+        })
+        return
+      }
+      for (const [keyText, valueArg] of entries) {
+        const quoted = /^"/.test(keyText)
+        const key = quoted ? keyText.replace(/^"|"$/g, '') : keyText
+        const topic = { value: quoted ? key : null, parts: [{ kind: 'literal', value: key }] }
+        emitMessaging(site, registrar, adapterId, 'consumes', [topic], handlerOfArg(valueArg, file))
+      }
+      return
+    }
+    const topic = topicOfArg(pick(conv.topicArg), file)
+    if (!topic) {
+      addUnresolved({
+        kind: 'consumer_registration',
+        file,
+        line: site.line || 0,
+        expression: site.text,
+        detail: `约定 ${conv.id} 的 topic 参数无法解析`,
+      })
+      return
+    }
+    emitMessaging(site, registrar, adapterId, 'consumes', [topic], handlerOfArg(pick(conv.handlerArg), file))
   }
 
   // 第一遍：kafka-go 等 NewReader/NewWriter 配置里的 topic → 变量 topic 表
@@ -231,6 +294,11 @@ export function analyzeMessaging(ctx) {
       }
       if (!topics.length) continue
       emitMessaging(site, adapter, isFacade ? `${adapter.id}-facade` : adapter.id, direction, topics)
+      continue
+    }
+    const conv = (conventionConsumers || []).find((c) => c.matches(site, recv))
+    if (conv) {
+      handleConventionConsumer(site, conv)
       continue
     }
     if (registrar && registrar.fieldMatches(site.field)) {

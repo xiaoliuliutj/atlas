@@ -5,6 +5,7 @@
  * 解析不唯一时返回 ambiguous（候选列表），无候选返回 unresolved，不做全局字母序兜底。
  */
 import { moduleDirFor, projectDirOfModule } from './index.mjs'
+import { symbolCandidates, symbolMatches } from './conventions.mjs'
 
 export function mergeParts(parts) {
   const out = []
@@ -27,7 +28,17 @@ export function renderParts(parts) {
   }).join('')
 }
 
-export function createResolver(index) {
+/** 内置的 handler 包装方法名（约定里声明的包装优先，见 options.wrappers） */
+const BUILTIN_WRAPPER_METHODS = ['HandlerFunc', 'WrapHandler', 'WrapF', 'WrapH', 'Wrap', 'Handler', 'ToHandler', 'MakeHandler', 'Adapt']
+
+/**
+ * @param index 索引层
+ * @param options {{wrappers?: Array, facades?: Array, coverage?: object}} 约定提供的包装 / 外部封装 / 覆盖度
+ */
+export function createResolver(index, options = {}) {
+  const declaredWrappers = options.wrappers || []
+  const facades = options.facades || []
+  const coverage = options.coverage || null
   const fileInfo = (file) => index.files.get(file)
 
   function dirForImportSource(importSource) {
@@ -113,7 +124,14 @@ export function createResolver(index) {
         const hit = hints.varTypeOf(root.name)
         if (hit) return hit
       }
-      return resolveTypeInfo(root.rawType || root.type || '', root.type || '', file, { importSource: root.importSource || '' })
+      const info = resolveTypeInfo(root.rawType || root.type || '', root.type || '', file, { importSource: root.importSource || '' })
+      if (!info.typeName && root.initCallee && facades.length) {
+        // 外部封装：x := pkg.GetDbInstance() 的返回类型由约定给出（源码不可见）
+        const cands = symbolCandidates({ field: root.initCallee.field || root.initCallee.name, importSource: root.initCallee.importSource })
+        const f = facades.find((x) => symbolMatches(x.symbol, cands))
+        if (f) return typeRefFromRaw(f.returns, '', file, { importSource: f.returnsImportPath || '' })
+      }
+      return info
     }
     if (root.kind === 'selector') {
       if (root.isPackage) {
@@ -313,8 +331,6 @@ export function createResolver(index) {
     return { baseTypeInfo: cur, last: segs[segs.length - 1], raw: init }
   }
 
-  const WRAPPER_FIELDS = new Set(['HandlerFunc', 'WrapHandler', 'WrapF', 'WrapH', 'Wrap', 'Handler', 'ToHandler', 'MakeHandler', 'Adapt'])
-
   /**
    * 把调用参数解析为可调用实体（函数 / 方法 / 闭包 / 实现 Run() 的 job struct 等）
    * ctx: { file, dir, methodHints?: string[] }
@@ -340,9 +356,38 @@ export function createResolver(index) {
         const last = arg.args?.[arg.args.length - 1]
         if (last) return resolveCallable(last, withFile)
       }
-      if (WRAPPER_FIELDS.has(field)) {
+      // 1) 约定声明的包装：ctl.Response(ctl.x) → ctl.x
+      const declared = declaredWrappers.find((w) => w.method === field
+        && (!w.symbol || symbolMatches(w.symbol, symbolCandidates({ field, importSource: c?.importSource }))))
+      if (declared) {
+        const target = arg.args?.[declared.handlerArg]
+        if (target) {
+          coverage?.bump('handlerWrapper', declared.method)
+          const r = resolveCallable(target, withFile)
+          return r.status === 'resolved' ? { ...r, via: 'wrapper' } : r
+        }
+      }
+      // 2) 内置包装名单
+      if (BUILTIN_WRAPPER_METHODS.includes(field)) {
         const first = arg.args?.[0]
         if (first) return resolveCallable(first, withFile)
+      }
+      // 3) 通用：参数里恰好有一个能解析成可调用体（不按名字猜）
+      const hits = []
+      for (const a of arg.args || []) {
+        const r = resolveCallable(a, withFile)
+        if (r.status === 'resolved' || r.status === 'ambiguous') hits.push(r)
+      }
+      if (hits.length === 1) {
+        const r = hits[0]
+        return r.status === 'resolved' ? { ...r, confidence: Math.min(r.confidence ?? 0.75, 0.8), via: 'call-arg' } : r
+      }
+      if (hits.length > 1) {
+        return {
+          status: 'ambiguous',
+          candidates: hits.flatMap((h) => h.candidates || []).slice(0, 20),
+          reason: `call expression ${field || arg.text} has ${hits.length} callable args`,
+        }
       }
       // 构造器式包装：T{...} / NewX(...) 不当作 handler；返回 unresolved
       return { status: 'unresolved', reason: `call expression is not a callable (${field || arg.text})` }

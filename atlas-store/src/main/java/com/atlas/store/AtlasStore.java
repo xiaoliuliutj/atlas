@@ -125,6 +125,12 @@ public class AtlasStore {
         writeJsonl(atlasDir.resolve("facts/unresolved.jsonl"), items == null ? List.of() : items);
     }
 
+    /** 写入约定覆盖度（外部适配器 coverage 行）；没有约定时写空对象 */
+    public void writeCoverage(Map<String, Object> coverage) throws IOException {
+        Files.createDirectories(atlasDir.resolve("model"));
+        JSON.writeValue(atlasDir.resolve("model/coverage.json").toFile(), coverage == null ? Map.of() : coverage);
+    }
+
     private void writeJsonl(Path p, List<?> items) throws IOException {
         StringBuilder sb = new StringBuilder();
         if (items != null) {

@@ -128,6 +128,7 @@ public class AtlasCli implements Runnable {
                 System.out.println("  业务流: " + s.flows + " | 资源: " + s.resources);
                 if (s.unresolved > 0) System.out.println("  未解决项: " + s.unresolved + "（见 .atlas/facts/unresolved.jsonl，可用 overrides / AI patches 处理）");
                 if (s.aiAnnotations > 0) System.out.println("  AI 语义标注: " + s.aiAnnotations + " 条（来自 .atlas/ai/annotations.json）");
+                if (s.coverage != null && !s.coverage.isEmpty()) System.out.println("  约定覆盖度: " + s.coverage.getOrDefault("source", "") + "（见 .atlas/model/coverage.json）");
                 System.out.println("  输出: " + root.resolve(".atlas").resolve("model") + "/graph.json, flows.json");
             } catch (Exception e) {
                 System.err.println("扫描失败: " + e.getMessage());

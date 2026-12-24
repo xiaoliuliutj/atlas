@@ -25,7 +25,7 @@ export default {
   matches(recv) {
     if (!recv) return false
     const imp = recv.importSource || recv.constructorCallee?.importSource || ''
-    return /(^|\/)xorm\.io\/xorm(\/|$)/.test(imp) || imp === 'xorm.io/xorm'
+    return /(^|\/)xorm\.io\/xorm(\/|$)/.test(imp) || /(^|\/)go-xorm\/xorm(\/|$)/.test(imp)
   },
 
   classify(steps) {

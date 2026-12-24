@@ -92,6 +92,60 @@ components:                                 # 组件属性覆盖
     path: "/api/v1/orders"
 ```
 
+## 项目约定（`.atlas/conventions.yaml`）
+
+项目约定是 AI 层的输出、代码层的输入：一份可提交、可审核的数据文件，说明这个项目的注册、数据访问和分层长什么样。每条约定在扫描时统计命中数，写入 `.atlas/model/coverage.json`（不写回约定文件）。有约定时目录分层以约定为准，未覆盖的目录不再套内置规则。
+
+```yaml
+version: 1
+project: openapi_robot
+generatedBy: skill:atlas
+
+layers:                                   # 目录先验（最长前缀）
+  - {path: app/controller, layer: ENTRY}
+  - {path: services, layer: APPLICATION}
+symbolRules:                              # 按符号的例外，优先级最高
+  - {symbol: "*.TableName", layer: INFRASTRUCTURE, role: table_model}
+
+routes:
+  - id: gin-controller
+    handlerWrapper: {method: Response, handlerArg: 0}   # ctl.Response(ctl.x) → ctl.x
+mounts:                                   # 注册方法在调用点拿到分组：完整路径 = 挂载前缀 + 本地路径
+  - {id: ctl-router, method: "*.Router", prefixArg: 0}
+
+dataAccess:
+  - id: xorm
+    receiverTypes: ["*xorm.Engine", "*xorm.Session"]
+    facade:                               # 外部封装：源码不可见时给出返回类型
+      - {symbol: "git.100tal.com/tal_udc_go/dbdao.GetDbInstance", returns: "*xorm.Engine", returnsImportPath: "github.com/go-xorm/xorm"}
+    read: [Get, Find, Count]
+    write: [Insert, Update, Delete, Exec]
+    chain: [Table, Where, And, Or, In, ID, Limit, Order, Join, SQL, NewSession]
+    chainResults:
+      NewSession: {typeName: Session, raw: "*xorm.Session", importSource: "github.com/go-xorm/xorm"}
+    tableFrom:
+      - {method: Table, arg: 0}
+
+messaging:
+  producers:
+    - {id: p, receiverTypes: ["*producer.Producer"], methods: [SendMessage]}
+  consumers:
+    - {id: worker, registrar: "git.100tal.com/tal_udc_go/worker.Worker.RegisterHandle", shape: map}   # map[topic]handler
+    - {id: local, registrar: "insightkafka.RegisterLocal", shape: args, topicArg: 0, handlerArg: 1}
+
+schedulers:
+  - {id: cron, registrar: "github.com/robfig/cron/v3.AddFunc", scheduleArg: 0, handlerArg: 1, jobMethod: Run}
+
+entries:                                  # 规则表达不了的入口，逐个列出
+  - {kind: scheduler, name: AiQcMessages, handler: "cron/aiqc_messages.go#AiQcMessages.Run", schedule: "0 */5 * * *"}
+```
+
+- 符号写法：`Type.Method`、`importPath.field`、`importPath.Type.Method`、裸方法名；`*` 开头表示后缀匹配。类型写法：`Type`、`pkg.Type`、`*pkg.Type`。
+- 约定生成的适配器与 `adapters/` 插件走同一条路，约定优先，同 id 时覆盖内置插件。
+- 没有声明包装时，调用参数里恰好只有一个能解析成可调用体，也会拆包（置信度略低）。
+- `entries` 的 handler 可以写完整实体 id、`path#Recv.Method` 或 `path#Func`；找不到时进 unresolved。
+- 内置框架插件（`adapters/`）目前仍是代码，尚未改成同一 schema 的内置约定。
+
 ## 产出
 
 - 实体、调用边、文件解析状态

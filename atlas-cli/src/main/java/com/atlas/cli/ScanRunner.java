@@ -61,6 +61,7 @@ public class ScanRunner {
         public int cards;
         public int aiAnnotations;
         public int unresolved;
+        public Map<String, Object> coverage;
         public List<LanguageStat> languages = new ArrayList<>();
         public Map<String, Integer> componentsByKind = new LinkedHashMap<>();
         public Map<String, Integer> flowsByDomain = new LinkedHashMap<>();
@@ -219,6 +220,7 @@ public class ScanRunner {
 
         store.writeAll(graph, flows, facts);
         store.writeUnresolved(unresolved);
+        store.writeCoverage(extFw.coverage);
 
         // 7) 实现级变更（Git 历史）+ 文件卡草稿
         List<CommitInfo> commits = new GitChangeExtractor().collect(root);
@@ -240,6 +242,7 @@ public class ScanRunner {
         s.cards = cardsWritten;
         s.aiAnnotations = AiAnnotationApplier.hintCount(aiAnn);
         s.unresolved = unresolved.size();
+        s.coverage = extFw.coverage;
         s.languages = langs;
         s.componentsByKind = compKinds;
         s.flowsByDomain = flowDomains;
@@ -305,6 +308,7 @@ public class ScanRunner {
                             case "resource" -> ext.resources.add(om.treeToValue(data, Resource.class));
                             case "entry" -> ext.entryComponentIds.add(data.asText());
                             case "unresolved" -> ext.unresolved.add(om.convertValue(data, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {}));
+                            case "coverage" -> ext.coverage.putAll(om.convertValue(data, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {}));
                             default -> {
                             }
                         }
