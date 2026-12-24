@@ -70,20 +70,35 @@ const REDIS_WRITE = new Set([
 ])
 const REDIS_CHANNEL = new Set(['Publish', 'Subscribe', 'PSubscribe', 'SPublish', 'SSubscribe'])
 
-const GORM_READ = new Set(['Find', 'First', 'Take', 'Last', 'Scan', 'Count', 'Pluck', 'Row', 'Rows'])
-const GORM_WRITE = new Set(['Create', 'CreateInBatches', 'Save', 'Update', 'Updates', 'Delete', 'DeleteInBatches', 'Exec'])
+const GORM_READ = new Set([
+  'Find', 'First', 'Take', 'Last', 'Scan', 'ScanRows', 'Count', 'Pluck', 'Row', 'Rows',
+  'FirstOrCreate', 'FirstOrInit', 'FindInBatches',
+])
+const GORM_WRITE = new Set([
+  'Create', 'CreateInBatches', 'Save', 'Update', 'Updates', 'UpdateColumn', 'UpdateColumns',
+  'Delete', 'DeleteInBatches', 'Exec',
+])
 const GORM_CHAIN = new Set([
   ...GORM_READ, ...GORM_WRITE, 'Table', 'Model', 'Where', 'Or', 'Not', 'WithContext', 'Joins',
   'Preload', 'Select', 'Omit', 'Limit', 'Offset', 'Order', 'Group', 'Having', 'Raw', 'Unscoped',
   'Debug', 'Session', 'Transaction', 'Begin', 'Commit', 'Rollback', 'Attrs', 'Assign', 'Clauses',
-  'Distinct', 'Scopes', 'Error', 'Association',
+  'Distinct', 'Scopes', 'Error', 'Association', 'SavePoint', 'RollbackTo',
 ])
 
-const KAFKA_PRODUCE = new Set(['WriteMessages', 'SendMessage', 'SendMessages', 'Produce'])
-const KAFKA_CONSUME = new Set(['ReadMessage', 'FetchMessage', 'SubscribeTopics', 'Consume', 'ReadMessageContext'])
-const KAFKA_ADMIN = new Set(['CreateTopic', 'CreateTopics', 'SetWriter', 'CreatePartitions'])
-const MQ_RECEIVER_RE = /(^|\.)(mq|kafka|producer|consumer|writer|reader|broker|messagebus|message_bus)$/i
+const KAFKA_PRODUCE = new Set([
+  'WriteMessages', 'SendMessage', 'SendMessages', 'SendMessageSync', 'Produce', 'Send', 'SendSync',
+  'SendAsync', 'Publish', 'Push', 'ProduceSync', 'ProduceAsync', 'Enqueue', 'SyncSend',
+])
+const KAFKA_CONSUME = new Set([
+  'ReadMessage', 'ReadMessageContext', 'ReadBatch', 'FetchMessage', 'SubscribeTopics', 'Subscribe',
+  'SubscribeTopic', 'Consume', 'ConsumeClaim', 'ConsumeMessage', 'ConsumeTopic', 'Poll', 'PollFetches',
+  'Receive', 'ReceiveMessage', 'Listen',
+])
+const KAFKA_ADMIN = new Set(['CreateTopic', 'CreateTopics', 'SetWriter', 'SetProducer', 'CreatePartitions'])
+const MQ_NAME_RE = /kafka|sarama|pulsar|rocketmq|messagebus|message_bus|eventbus|event_bus|producer|consumer|broker|writer|reader|mq/i
 const CACHE_RECEIVER_RE = /cache|redis|rdb/i
+const CRON_FIELDS = new Set(['AddFunc', 'AddJob', 'Schedule', 'CronJob', 'Do'])
+const CRON_BUILDERS = /(^|\.)(Every|Cron|Every1|CronJob)\b/i
 
 const lineOf = (node) => (node?.startPosition?.row ?? 0) + 1
 const endLineOf = (node) => (node?.endPosition?.row ?? 0) + 1
@@ -131,6 +146,25 @@ function cleanTypeText(text) {
   let value = String(text || '').trim().replace(/^\*+/, '').replace(/^(\[\])+/, '').replace(/\[.*$/, '')
   value = value.split('.').pop() || ''
   return value
+}
+
+/** 无上下文版的类型推断（仅用于第一遍收集包级变量） */
+function inferTypeFromNode(node) {
+  if (!node) return ''
+  if (node.type === 'unary_expression') return inferTypeFromNode(node.namedChildren?.[0])
+  if (node.type === 'composite_literal') return cleanTypeName(node.childForFieldName('type'))
+  if (node.type === 'call_expression') {
+    const fn = node.childForFieldName('function')
+    if (fn?.type === 'identifier') {
+      if (fn.text === 'new') return cleanTypeName(node.childForFieldName('arguments')?.namedChildren?.[0])
+      if (fn.text.startsWith('New') && fn.text.length > 3) return fn.text.slice(3)
+    }
+    if (fn?.type === 'selector_expression') {
+      const field = fn.childForFieldName('field')?.text || ''
+      if (field.startsWith('New') && field.length > 3) return field.slice(3)
+    }
+  }
+  return ''
 }
 
 function commentSummary(node) {
@@ -185,7 +219,7 @@ function isStdImport(importPath) {
   return !moduleRootOf(importPath).includes('.')
 }
 
-export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' }) {
+export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', shared = null, collectOnly = false }) {
   const now = nowIso()
   const entities = new Map()
   const edges = []
@@ -194,11 +228,17 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
   const imports = []
   const exportsList = []
   const edgeSeen = new Set()
-  const nodeEntity = new WeakMap()
+  const nodeEntity = new Map()
+  const nodeKey = (node) => `${node.startIndex}:${node.endIndex}:${node.type}`
   const groups = new Map()
-  const fieldTypes = new Map()
-  const localConsts = new Map()
+  const sharedConsts = shared?.consts || new Map()
+  const sharedFields = shared?.fieldTypes || new Map()
+  const sharedPkgVars = shared?.pkgVars || new Map()
+  const globalConsts = shared?.globalConsts || null
+  const fieldTypes = new Map(sharedFields)
+  const localConsts = new Map(sharedConsts)
   const rawResources = []
+  const decls = { consts: [], fields: [], pkgVars: [] }
 
   const fileId = `file:${relPath}`
   const lines = source.split(/\r?\n/)
@@ -293,6 +333,8 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     if (node.type === 'selector_expression') {
       const obj = node.childForFieldName('operand')?.text || ''
       const name = node.childForFieldName('field')?.text || ''
+      const resolved = resolveConstSelector(obj, name)
+      if (resolved !== undefined) return { pattern: resolved, literal: true, dynamic: false }
       const ref = { obj, name }
       return {
         pattern: '*',
@@ -303,6 +345,26 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
       }
     }
     return { pattern: '*', dynamic: true }
+  }
+
+  function resolveConstSelector(obj, name) {
+    if (!obj || !name) return undefined
+    const src = aliasToImport?.get(obj)
+    if (!src) return undefined
+    let dir = null
+    if (modulePath && src === modulePath) dir = '.'
+    else if (modulePath && src.startsWith(`${modulePath}/`)) dir = src.slice(modulePath.length + 1)
+    if (!dir || !globalConsts) return undefined
+    return globalConsts.get(`${dir}|${name}`)
+  }
+
+  /** 可静态求值的字符串表达式（字符串字面量 / 包内常量 / import 包常量 / 常量拼接） */
+  function staticString(node, ctx) {
+    if (!node) return ''
+    if (isStringNode(node)) return unquote(node.text)
+    const p = patternOf(node, ctx)
+    if (p && !p.template && p.pattern && p.pattern !== '*' && !p.pattern.includes('*')) return p.pattern
+    return ''
   }
 
   function addResource(kind, name, relation, src, attrs = {}, line = 0, confidence = 'medium') {
@@ -372,43 +434,94 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     return { name: operand?.text || '', type: '', rawType: '' }
   }
 
-  function findTopicNode(node) {
-    if (!node) return null
+  const unwrapElem = (node) => (node?.type === 'literal_element' ? node.namedChildren?.[0] : node)
+
+  function collectKeyedValues(node, keys, out = []) {
+    if (!node) return out
     if (node.type === 'keyed_element') {
       const elems = node.namedChildren || []
-      if (elems[0]?.text === 'Topic') {
-        const value = elems[1]
-        return value?.namedChildren?.[0] || value
+      const key = elems[0]?.text || ''
+      if (keys.has(key) && elems[1]) out.push(unwrapElem(elems[1]))
+    }
+    for (const child of node.namedChildren || []) collectKeyedValues(child, keys, out)
+    return out
+  }
+
+  const TOPIC_KEYS = new Set(['Topic', 'Topics'])
+
+  function patternsOfValue(node, ctx, out = []) {
+    node = unwrapElem(node)
+    if (!node) return out
+    if (node.type === 'composite_literal') {
+      const lit = node.childForFieldName('body') || node.childForFieldName('literal_value') || (node.namedChildren || []).find((n) => n.type === 'literal_value')
+      for (const el of lit?.namedChildren || []) {
+        if (el.type === 'keyed_element') patternsOfValue(el.namedChildren?.[1], ctx, out)
+        else patternsOfValue(el, ctx, out)
       }
+      return out
     }
-    for (const child of node.namedChildren || []) {
-      const found = findTopicNode(child)
-      if (found) return found
-    }
-    return null
+    if (node.type === 'unary_expression') return patternsOfValue(node.namedChildren?.[0], ctx, out)
+    const p = patternOf(node, ctx)
+    if (p && (p.pattern !== '*' || p.ref || p.template)) out.push(p)
+    return out
+  }
+
+  function topicsFromNode(node, ctx, out = []) {
+    for (const val of collectKeyedValues(node, TOPIC_KEYS)) patternsOfValue(val, ctx, out)
+    return out
   }
 
   function topicOfNode(node, ctx) {
-    const topicNode = findTopicNode(node)
-    return topicNode ? patternOf(topicNode, ctx) : null
+    const list = topicsFromNode(node, ctx)
+    return list.length ? list[0] : null
+  }
+
+  function declPairs(node) {
+    const pairs = []
+    if (node.type === 'short_var_declaration') {
+      const names = node.childForFieldName('left')?.namedChildren || []
+      const values = node.childForFieldName('right')?.namedChildren || []
+      for (let i = 0; i < Math.min(names.length, values.length); i += 1) pairs.push([names[i], values[i]])
+    } else if (node.type === 'assignment_expression') {
+      pairs.push([node.childForFieldName('left'), node.childForFieldName('right')])
+    } else if (node.type === 'var_declaration') {
+      for (const spec of collectByType(node, 'var_spec')) {
+        const names = (spec.namedChildren || []).filter((n) => n.type === 'identifier')
+        const values = collectByType(spec, 'expression_list')[0]?.namedChildren || []
+        for (let i = 0; i < Math.min(names.length, values.length); i += 1) pairs.push([names[i], values[i]])
+      }
+    }
+    return pairs
   }
 
   function updatePatterns(node, ctx) {
     if (!ctx.valuePatterns) return
-    if (node.type !== 'short_var_declaration' && node.type !== 'assignment_expression') return
-    const names = node.type === 'short_var_declaration'
-      ? (node.childForFieldName('left')?.namedChildren || [])
-      : [node.childForFieldName('left')]
-    const values = node.type === 'short_var_declaration'
-      ? (node.childForFieldName('right')?.namedChildren || [])
-      : [node.childForFieldName('right')]
-    for (let i = 0; i < names.length; i += 1) {
-      if (names[i]?.type !== 'identifier' || !values[i]) continue
-      const p = patternOf(values[i], ctx)
-      if (p.pattern !== '*' || p.ref) ctx.valuePatterns.set(names[i].text, p)
-      if (ctx.topicVars) {
-        const topic = topicOfNode(values[i], ctx)
-        if (topic) ctx.topicVars.set(names[i].text, topic)
+    for (const [nameNode, value] of declPairs(node)) {
+      if (nameNode?.type !== 'identifier' || !value) continue
+      const name = nameNode.text
+      const p = patternOf(value, ctx)
+      if (p.pattern !== '*' || p.ref) ctx.valuePatterns.set(name, p)
+      const topics = topicsFromNode(value, ctx)
+      if (topics.length) {
+        if (ctx.topicVars) ctx.topicVars.set(name, topics[0])
+        if (ctx.topicLists) ctx.topicLists.set(name, topics)
+        continue
+      }
+      if (ctx.topicLists && value.type === 'call_expression') {
+        const fn = value.childForFieldName('function')
+        const fnName = fn?.type === 'identifier' ? fn.text : (fn?.type === 'selector_expression' ? fn.childForFieldName('field')?.text : '')
+        if (fnName && /^(NewReader|NewWriter|NewConsumer|NewProducer|NewSyncProducer|NewAsyncProducer|NewConsumerGroup)/.test(fnName)) {
+          const callArgs = value.childForFieldName('arguments')?.namedChildren || []
+          const collected = []
+          for (const arg of callArgs) {
+            topicsFromNode(arg, ctx, collected)
+            if (arg?.type === 'identifier' && ctx.topicLists.has(arg.text)) collected.push(...ctx.topicLists.get(arg.text))
+          }
+          if (collected.length) {
+            ctx.topicLists.set(name, collected)
+            if (ctx.topicVars) ctx.topicVars.set(name, collected[0])
+          }
+        }
       }
     }
   }
@@ -436,6 +549,101 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     return true
   }
 
+  function gormModelFromArg(arg, ctx) {
+    const typeNode = arg?.type === 'unary_expression'
+      ? collectByType(arg, 'composite_literal')[0]?.childForFieldName('type')
+      : arg?.type === 'composite_literal' ? arg.childForFieldName('type') : null
+    if (typeNode) {
+      const expr = typeNode.text || ''
+      const model = typeNode.type === 'qualified_type'
+        ? typeNode.childForFieldName('name')?.text || lastSegment(expr)
+        : lastSegment(expr)
+      const qualifier = typeNode.type === 'qualified_type'
+        ? typeNode.childForFieldName('package')?.text || ''
+        : ''
+      if (model && !PRIMITIVE_TYPES.has(model)) return { model, qualifier, expr }
+    }
+    const base = arg?.type === 'identifier'
+      ? arg.text
+      : (arg?.type === 'unary_expression' ? arg.namedChildren?.[0]?.text : '')
+    if (base) {
+      const t = ctx.types?.get(base) || ''
+      if (t && !PRIMITIVE_TYPES.has(t)) return { model: t, qualifier: '', expr: base }
+    }
+    if (arg?.type === 'call_expression') {
+      const inferred = inferType(arg, ctx)
+      if (inferred && !PRIMITIVE_TYPES.has(inferred)) return { model: inferred, qualifier: '', expr: arg.text }
+    }
+    return null
+  }
+
+  function gormTableFromCall(tableCall, ctx) {
+    const tableArgs = tableCall.call.childForFieldName('arguments')?.namedChildren || []
+    const arg = tableArgs[0]
+    if (!arg) return null
+    const lit = staticString(arg, ctx)
+    if (lit) return { table: lit }
+    if (arg.type === 'call_expression') {
+      const fn = arg.childForFieldName('function')
+      const fnField = fn?.type === 'selector_expression' ? fn.childForFieldName('field')?.text : ''
+      if (fnField === 'TableName') {
+        const receiver = fn.childForFieldName('operand')
+        let receiverType = ''
+        if (receiver?.type === 'identifier') receiverType = ctx.types?.get(receiver.text) || ''
+        else if (receiver?.type === 'unary_expression') receiverType = inferType(receiver, ctx)
+        if (receiverType && !PRIMITIVE_TYPES.has(receiverType)) return { model: receiverType, expr: arg.text }
+      }
+      return { expr: arg.text, low: true }
+    }
+    if (arg.type === 'identifier' || arg.type === 'selector_expression') {
+      return {
+        constRef: {
+          obj: arg.type === 'selector_expression' ? arg.childForFieldName('operand')?.text || '' : '',
+          name: arg.type === 'selector_expression' ? arg.childForFieldName('field')?.text || '' : arg.text,
+        },
+      }
+    }
+    return null
+  }
+
+  /** 记录 GORM 链式变量（q := db.Model(&X{}) / q := db.Table("t")），后续 q.Where(...).Updates(...) 可继承表/模型 */
+  function rememberGormVars(node, ctx) {
+    if (!ctx.gormVars) return
+    for (const [nameNode, value] of declPairs(node)) {
+      if (nameNode?.type !== 'identifier' || value?.type !== 'call_expression') continue
+      const chain = chainCalls(value)
+      if (!chain.length) continue
+      const fields = chain.map((c) => c.field)
+      if (fields.some((f) => GORM_READ.has(f) || GORM_WRITE.has(f))) continue
+      const tableCall = chain.find((c) => c.field === 'Table')
+      const modelCall = chain.find((c) => c.field === 'Model')
+      if (tableCall) {
+        const t = gormTableFromCall(tableCall, ctx)
+        if (t) ctx.gormVars.set(nameNode.text, t)
+        continue
+      }
+      if (modelCall) {
+        const modelArgs = modelCall.call.childForFieldName('arguments')?.namedChildren || []
+        const m = gormModelFromArg(modelArgs[0], ctx)
+        if (m) ctx.gormVars.set(nameNode.text, m)
+        continue
+      }
+      const innermost = chain[chain.length - 1]
+      const rootOp = innermost.call.childForFieldName('function')?.childForFieldName('operand')
+      if (rootOp?.type === 'identifier' && ctx.gormVars.has(rootOp.text)) {
+        ctx.gormVars.set(nameNode.text, ctx.gormVars.get(rootOp.text))
+      }
+    }
+  }
+
+  function emitStoredGormTarget(info, relation, line, ctx) {
+    if (!info) return
+    if (info.table) addRawResource('table', relation, ctx.currentFunction, { type: 'literal', pattern: info.table }, { source: 'gorm' }, line, 'high')
+    else if (info.model) addRawResource('table', relation, ctx.currentFunction, { type: 'tableModel', model: info.model, qualifier: info.qualifier || '', expr: info.expr || '' }, { source: 'gorm' }, line, 'medium')
+    else if (info.constRef) addRawResource('table', relation, ctx.currentFunction, { type: 'const', ...info.constRef }, { source: 'gorm' }, line, 'medium')
+    else if (info.expr) addRawResource('table', relation, ctx.currentFunction, { type: 'expr', expr: info.expr }, { source: 'gorm' }, line, 'low')
+  }
+
   function handleGorm(node, callee, args, ctx) {
     if (callee.type !== 'selector_expression') return false
     const field = callee.childForFieldName('field')?.text || ''
@@ -446,107 +654,33 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     const tableCall = chain.find((item) => item.field === 'Table')
     const modelCall = chain.find((item) => item.field === 'Model')
     const relation = fields.some((name) => GORM_WRITE.has(name)) ? 'writes' : 'reads'
+    const srcLine = lineOf(node)
+
     if (!tableCall && !modelCall) {
       if (!(GORM_READ.has(fields[0]) || GORM_WRITE.has(fields[0]))) return false
-      const callArgs = node.childForFieldName('arguments')?.namedChildren || []
-      for (const arg of callArgs) {
-        const typeNode = arg?.type === 'unary_expression'
-          ? collectByType(arg, 'composite_literal')[0]?.childForFieldName('type')
-          : arg?.type === 'composite_literal' ? arg.childForFieldName('type') : null
-        let model = ''
-        let qualifier = ''
-        let expr = ''
-        if (typeNode) {
-          expr = typeNode.text || ''
-          model = typeNode.type === 'qualified_type'
-            ? typeNode.childForFieldName('name')?.text || lastSegment(expr)
-            : lastSegment(expr)
-          qualifier = typeNode.type === 'qualified_type'
-            ? typeNode.childForFieldName('package')?.text || ''
-            : ''
-        } else {
-          const base = arg?.type === 'identifier'
-            ? arg.text
-            : (arg?.type === 'unary_expression' ? arg.namedChildren?.[0]?.text : '')
-          if (base) {
-            model = ctx.types?.get(base) || ''
-            expr = base
-          }
-        }
-        if (model && !PRIMITIVE_TYPES.has(model)) {
-          addRawResource('table', relation, ctx.currentFunction, {
-            type: 'tableModel',
-            model,
-            qualifier,
-            expr,
-          }, { source: 'gorm' }, lineOf(node), 'medium')
-        }
+      const innermost = chain[chain.length - 1]
+      const rootOp = innermost?.call.childForFieldName('function')?.childForFieldName('operand')
+      if (rootOp?.type === 'identifier' && ctx.gormVars?.has(rootOp.text)) {
+        emitStoredGormTarget(ctx.gormVars.get(rootOp.text), relation, srcLine, ctx)
+        return true
+      }
+      for (const arg of args) {
+        const m = gormModelFromArg(arg, ctx)
+        if (m) addRawResource('table', relation, ctx.currentFunction, { type: 'tableModel', ...m }, { source: 'gorm' }, srcLine, 'medium')
       }
       return true
     }
     if (tableCall) {
-      const tableArgs = tableCall.call.childForFieldName('arguments')?.namedChildren || []
-      const arg = tableArgs[0]
-      if (isStringNode(arg)) {
-        addResource('table', unquote(arg.text), relation, ctx.currentFunction, { source: 'gorm' }, lineOf(node), 'high')
-      } else if (arg?.type === 'call_expression') {
-        const fn = arg.childForFieldName('function')
-        const fnField = fn?.type === 'selector_expression' ? fn.childForFieldName('field')?.text : ''
-        if (fnField === 'TableName') {
-          const receiver = fn.childForFieldName('operand')
-          const receiverType = receiver?.type === 'identifier'
-            ? (ctx.types?.get(receiver.text) || '')
-            : ''
-          if (receiverType && !PRIMITIVE_TYPES.has(receiverType)) {
-            addRawResource('table', relation, ctx.currentFunction, {
-              type: 'tableMethod',
-              model: receiverType,
-              expr: arg.text,
-            }, { source: 'gorm' }, lineOf(node), 'medium')
-          }
-        } else {
-          addRawResource('table', relation, ctx.currentFunction, {
-            type: 'expr',
-            expr: arg.text,
-          }, { source: 'gorm' }, lineOf(node), 'low')
-        }
-      } else if (arg?.type === 'identifier' || arg?.type === 'selector_expression') {
-        addRawResource('table', relation, ctx.currentFunction, {
-          type: 'const',
-          obj: arg.type === 'selector_expression' ? arg.childForFieldName('operand')?.text || '' : '',
-          name: arg.type === 'selector_expression' ? arg.childForFieldName('field')?.text || '' : arg.text,
-        }, { source: 'gorm' }, lineOf(node), 'medium')
-      }
+      const t = gormTableFromCall(tableCall, ctx)
+      if (t?.table) addRawResource('table', relation, ctx.currentFunction, { type: 'literal', pattern: t.table }, { source: 'gorm' }, srcLine, 'high')
+      else if (t?.model) addRawResource('table', relation, ctx.currentFunction, { type: 'tableMethod', model: t.model, expr: t.expr }, { source: 'gorm' }, srcLine, 'medium')
+      else if (t?.constRef) addRawResource('table', relation, ctx.currentFunction, { type: 'const', ...t.constRef }, { source: 'gorm' }, srcLine, 'medium')
+      else if (t?.expr) addRawResource('table', relation, ctx.currentFunction, { type: 'expr', expr: t.expr }, { source: 'gorm' }, srcLine, 'low')
     }
     if (modelCall) {
       const modelArgs = modelCall.call.childForFieldName('arguments')?.namedChildren || []
-      const arg = modelArgs[0]
-      const typeNode = arg?.type === 'unary_expression'
-        ? collectByType(arg, 'composite_literal')[0]?.childForFieldName('type')
-        : arg?.type === 'composite_literal' ? arg.childForFieldName('type') : null
-      let model = ''
-      let qualifier = ''
-      let expr = ''
-      if (typeNode) {
-        expr = typeNode.text || ''
-        model = typeNode.type === 'qualified_type'
-          ? typeNode.childForFieldName('name')?.text || lastSegment(expr)
-          : lastSegment(expr)
-        qualifier = typeNode.type === 'qualified_type'
-          ? typeNode.childForFieldName('package')?.text || ''
-          : ''
-      } else if (arg?.type === 'identifier') {
-        model = ctx.types?.get(arg.text) || ''
-        expr = arg.text
-      }
-      if (model && !PRIMITIVE_TYPES.has(model)) {
-        addRawResource('table', relation, ctx.currentFunction, {
-          type: 'tableModel',
-          model,
-          qualifier,
-          expr,
-        }, { source: 'gorm' }, lineOf(node), 'medium')
-      }
+      const m = gormModelFromArg(modelArgs[0], ctx)
+      if (m) addRawResource('table', relation, ctx.currentFunction, { type: 'tableModel', ...m }, { source: 'gorm' }, srcLine, 'medium')
     }
     return true
   }
@@ -586,36 +720,90 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     if (callee.type !== 'selector_expression') return false
     const field = callee.childForFieldName('field')?.text || ''
     const info = receiverInfo(callee, ctx)
-    const mqReceiver = MQ_RECEIVER_RE.test(info.name) || MQ_RECEIVER_RE.test(info.rawType) ||
-      /kafka/i.test(info.rawType)
-
+    const mqReceiver = MQ_NAME_RE.test(info.name || '') || MQ_NAME_RE.test(info.rawType || '') || MQ_NAME_RE.test(info.type || '')
     if (!mqReceiver) return false
 
-    let topic = null
     let relation = ''
-    if (KAFKA_ADMIN.has(field)) {
-      relation = 'creates'
-    } else if (KAFKA_PRODUCE.has(field) || field === 'Send' || field === 'SendSyncMsg' || field === 'SetWriter') {
-      relation = field === 'SetWriter' ? 'creates' : 'produces'
-    } else if (KAFKA_CONSUME.has(field) || field === 'Subscribe' || field === 'SubscribeTopic') {
-      relation = 'consumes'
-    } else {
-      return false
-    }
+    if (KAFKA_ADMIN.has(field)) relation = 'creates'
+    else if (KAFKA_PRODUCE.has(field)) relation = 'produces'
+    else if (KAFKA_CONSUME.has(field)) relation = 'consumes'
+    else return false
+    if (relation === 'creates') return true
 
-    if (ctx.topicVars?.has(info.name)) topic = ctx.topicVars.get(info.name)
-    for (const arg of args) {
-      const found = topicOfNode(arg, ctx)
-      if (found) { topic = found; break }
+    const topics = []
+    const topicSeen = new Set()
+    const pushPattern = (p) => {
+      if (!p) return
+      const key = p.template || `${p.pattern}|${p.ref ? `${p.ref.obj}.${p.ref.name}` : ''}|${(p.refs || []).map((r) => `${r.obj}.${r.name}`).join(',')}`
+      if (topicSeen.has(key)) return
+      topicSeen.add(key)
+      topics.push(p)
     }
-    if (!topic) {
-      for (const arg of args) {
-        const p = patternOf(arg, ctx)
-        if (p.pattern !== '*' || p.ref) { topic = p; break }
+    if (ctx.topicLists?.has(info.name)) for (const p of ctx.topicLists.get(info.name)) pushPattern(p)
+    for (const arg of args) {
+      const fromKeyed = topicsFromNode(arg, ctx)
+      if (fromKeyed.length) { for (const p of fromKeyed) pushPattern(p); continue }
+      if (arg?.type === 'identifier' && ctx.topicLists?.has(arg.text)) {
+        for (const p of ctx.topicLists.get(arg.text)) pushPattern(p)
+        continue
+      }
+      if (arg?.type === 'composite_literal') {
+        for (const p of patternsOfValue(arg, ctx)) pushPattern(p)
       }
     }
-    if (!topic) return true
-    emitPattern('topic', relation, topic, { source: 'kafka', method: field }, lineOf(node), ctx)
+    if (!topics.length) {
+      for (const arg of args) {
+        const p = patternOf(arg, ctx)
+        if (!p || !p.pattern || p.pattern === '*' || p.pattern.includes('*') || p.template) continue
+        // 排除 group id / 并发数 / 分区数 / 超时等配置参数，只取第一个 topic 名
+        const argName = arg?.type === 'identifier'
+          ? arg.text
+          : (arg?.type === 'selector_expression' ? (arg.childForFieldName('field')?.text || '') : '')
+        if (argName && /(group|consumer_?num|partition|chan_?cap|timeout|retry|backoff|interval|batch|buffer)/i.test(argName)) continue
+        pushPattern(p)
+        break
+      }
+    }
+    if (!topics.length) return true
+
+    let handlerTargetId = null
+    let handlerReceiverType = ''
+    let handlerRef = null
+    if (relation === 'consumes') {
+      for (const rawArg of args) {
+        let arg = rawArg
+        while (arg && (arg.type === 'variadic_argument' || arg.type === 'parenthesized_expression')) arg = arg.namedChildren?.[0]
+        if (!arg) continue
+        if (arg.type === 'func_literal') {
+          handlerTargetId = ensureFunctionEntity(arg, ctx, { name: `callback@${lineOf(arg)}`, kind: 'callback' })
+        } else if (arg.type === 'composite_literal' || arg.type === 'unary_expression') {
+          const lit = arg.type === 'composite_literal' ? arg : collectByType(arg, 'composite_literal')[0]
+          if (lit) handlerReceiverType = cleanTypeName(lit.childForFieldName('type')) || handlerReceiverType
+        } else if (arg.type === 'selector_expression') {
+          const f = arg.childForFieldName('field')?.text || ''
+          const op = arg.childForFieldName('operand')
+          if (op?.type === 'identifier' && aliasToImport.has(op.text)) handlerRef = { obj: op.text, name: f, kind: 'package' }
+          else if (op?.type === 'identifier' && ctx.types?.get(op.text)) {
+            handlerRef = { obj: op.text, name: f, kind: 'method', receiverType: ctx.types.get(op.text) }
+          }
+        } else if (arg.type === 'identifier' && /handler|consumer|listener|processor/i.test(arg.text)) {
+          handlerRef = { obj: '', name: arg.text, kind: 'func' }
+        }
+      }
+    }
+    const attrs = { source: 'kafka', method: field }
+    if (handlerTargetId) attrs.handlerTargetId = handlerTargetId
+    if (handlerReceiverType) attrs.handlerReceiverType = handlerReceiverType
+    if (handlerRef) attrs.handlerRef = handlerRef
+    for (const p of topics) {
+      addRawResource('topic', relation, ctx.currentFunction, {
+        type: p.template ? 'template' : (p.ref ? 'ref' : 'literal'),
+        pattern: p.pattern,
+        template: p.template,
+        refs: p.refs,
+        ref: p.ref,
+      }, attrs, lineOf(node), 'medium')
+    }
     return true
   }
 
@@ -714,7 +902,10 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
               map.set(fieldName, cleanTypeName(field.childForFieldName('type')))
               if (fieldType) map.set(`${fieldName}:raw`, fieldType)
             }
-            if (map.size) fieldTypes.set(name, map)
+            if (map.size) {
+              fieldTypes.set(name, map)
+              decls.fields.push([name, map])
+            }
           } else if (typeNode?.type === 'interface_type') {
             kind = 'interface'
             fields = collectByType(typeNode, 'method_elem').length
@@ -740,6 +931,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
           const value = unquote(valueNode.text)
           for (const name of names) {
             localConsts.set(name, value)
+            decls.consts.push([name, value])
             const id = `const:${relPath}#${name}`
             addEntity('constant', name, spec, {
               kind: 'const',
@@ -750,6 +942,18 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
               line: lineOf(spec),
             }, id)
             if (/^[A-Z]/.test(name)) exportsList.push({ name, local: name, kind: 'go_const' })
+          }
+        }
+      } else if (child.type === 'var_declaration') {
+        for (const spec of collectByType(child, 'var_spec')) {
+          const names = (spec.namedChildren || []).filter((n) => n.type === 'identifier').map((n) => n.text)
+          const declared = spec.childForFieldName('type')
+          const rawDeclared = declared?.text || ''
+          const values = collectByType(spec, 'expression_list')[0]?.namedChildren || []
+          for (let i = 0; i < names.length; i += 1) {
+            const type = declared ? cleanTypeName(declared) : inferTypeFromNode(values[i])
+            const rawType = rawDeclared || type
+            if (type || rawType) decls.pkgVars.push([names[i], { type: type || rawType, rawType: rawType || type }])
           }
         }
       }
@@ -858,6 +1062,8 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
       rawTypes,
       valuePatterns: new Map(ctx.valuePatterns || []),
       topicVars: new Map(ctx.topicVars || []),
+      topicLists: new Map(ctx.topicLists || []),
+      gormVars: new Map(ctx.gormVars || []),
     }
   }
 
@@ -870,10 +1076,19 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     const args = expr.childForFieldName('arguments')?.namedChildren || []
     if (['Default', 'New', 'NewRouter', 'NewServer', 'NewEngine'].includes(field)) return ''
     if (field !== 'Group' && field !== 'Route') return ''
-    const first = args[0]
-    if (!isStringNode(first)) return ''
-    const prefix = groups.get(operand?.text || '') || ''
-    return joinRoutePath(prefix, unquote(first.text))
+    const seg = staticString(args[0], ctx)
+    if (!seg) return ''
+    let prefix = groups.get(operand?.text || '')
+    if (prefix === undefined && operand?.type === 'call_expression') {
+      prefix = groupPrefixFrom(operand, ctx)
+    }
+    return joinRoutePath(prefix || '', seg)
+  }
+
+  function rememberGroupAssign(name, expr, ctx) {
+    if (!name || !expr) return
+    const prefix = groupPrefixFrom(expr, ctx)
+    if (prefix) groups.set(name, prefix)
   }
 
   function rememberGroups(node, ctx) {
@@ -881,23 +1096,29 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
       const left = node.childForFieldName('left')?.namedChildren || []
       const right = node.childForFieldName('right')?.namedChildren || []
       if (left.length === 1 && left[0].type === 'identifier') {
-        const prefix = groupPrefixFrom(right[0], ctx)
-        if (prefix) groups.set(left[0].text, prefix)
+        rememberGroupAssign(left[0].text, right[0], ctx)
       }
       return
     }
     if (node.type === 'assignment_expression') {
       const left = node.childForFieldName('left')
       const right = node.childForFieldName('right')
-      if (left?.type === 'identifier') {
-        const prefix = groupPrefixFrom(right, ctx)
-        if (prefix) groups.set(left.text, prefix)
+      if (left?.type === 'identifier') rememberGroupAssign(left.text, right, ctx)
+      return
+    }
+    if (node.type === 'var_declaration') {
+      for (const spec of collectByType(node, 'var_spec')) {
+        const names = (spec.namedChildren || []).filter((n) => n.type === 'identifier')
+        const values = collectByType(spec, 'expression_list')[0]?.namedChildren || []
+        for (let i = 0; i < names.length && i < values.length; i += 1) {
+          rememberGroupAssign(names[i].text, values[i], ctx)
+        }
       }
     }
   }
 
   function ensureFunctionEntity(node, ctx, options = {}) {
-    if (nodeEntity.has(node)) return nodeEntity.get(node)
+    if (nodeEntity.has(nodeKey(node))) return nodeEntity.get(nodeKey(node))
     const line = lineOf(node)
     const nameNode = node.childForFieldName('name')
     let name = options.name || nameNode?.text || ''
@@ -928,7 +1149,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
       endLine: endLineOf(node),
     }
     const entId = addEntity('function', name, node, attrs, id)
-    nodeEntity.set(node, entId)
+    nodeEntity.set(nodeKey(node), entId)
     if (options.parentClass) {
       addEdge({ src: options.parentClass, relation: 'contains', dst: entId, confidence: 'high' })
     }
@@ -939,7 +1160,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
   }
 
   function ensureMethodEntity(node, ctx) {
-    if (nodeEntity.has(node)) return nodeEntity.get(node)
+    if (nodeEntity.has(nodeKey(node))) return nodeEntity.get(nodeKey(node))
     const name = node.childForFieldName('name')?.text || `method@${lineOf(node)}`
     const { name: receiverName, type: receiverType } = receiverTypeOf(node)
     const classId = receiverType ? `class:${relPath}#${receiverType}` : null
@@ -960,8 +1181,9 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
       const ret = collectByType(body, 'return_statement')[0]
       let expr = ret?.namedChildren?.[0]
       if (expr?.type === 'expression_list') expr = expr.namedChildren?.[0]
-      if (isStringNode(expr)) {
-        ent.attrs.tableNameValue = unquote(expr.text)
+      const staticVal = staticString(expr, ctx)
+      if (staticVal) {
+        ent.attrs.tableNameValue = staticVal
       } else if (expr?.type === 'identifier') {
         ent.attrs.tableNameRef = { obj: '', name: expr.text }
       } else if (expr?.type === 'selector_expression') {
@@ -1015,7 +1237,30 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
       if (operand?.type === 'identifier' && aliasToImport.has(operand.text)) {
         return { name: field, obj: operand.text, kind: 'package' }
       }
-      return { name: field, obj: operand?.text || '', kind: 'method' }
+      if (operand?.type === 'identifier') {
+        return {
+          name: field,
+          obj: operand.text,
+          kind: 'method',
+          receiverType: ctx.types?.get(operand.text) || '',
+          receiverRawType: ctx.rawTypes?.get(operand.text) || '',
+        }
+      }
+      if (operand?.type === 'selector_expression') {
+        const base = operand.childForFieldName('operand')?.text || ''
+        const f = operand.childForFieldName('field')?.text || ''
+        const baseType = base ? (ctx.types?.get(base) || '') : ''
+        const rt = baseType ? (fieldTypes.get(baseType)?.get(f) || '') : ''
+        return { name: field, obj: operand.text, kind: 'method', receiverType: rt }
+      }
+      return { name: field, obj: operand?.text || '', kind: 'method', receiverType: '' }
+    }
+    if (node.type === 'composite_literal' || node.type === 'unary_expression') {
+      const lit = node.type === 'composite_literal' ? node : collectByType(node, 'composite_literal')[0]
+      if (lit) {
+        const typeName = cleanTypeName(lit.childForFieldName('type'))
+        if (typeName) return { name: 'Run', obj: typeName, kind: 'method', receiverType: typeName }
+      }
     }
     return null
   }
@@ -1024,37 +1269,47 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     if (fn?.type !== 'selector_expression') return false
     const field = fn.childForFieldName('field')?.text || ''
     if (!ROUTE_FIELDS.has(field)) return false
-    const operandText = fn.childForFieldName('operand')?.text || ''
+    const operandNode = fn.childForFieldName('operand')
+    const operandText = operandNode?.text || ''
 
     let method = ''
-    let pathNode = null
+    let pathText = ''
     let handlerArgs = []
-    if (HTTP_VERBS.has(field) && isStringNode(args[0]) && unquote(args[0].text).startsWith('/')) {
+    const arg0 = args[0] ? staticString(args[0], ctx) : ''
+    const arg1 = args[1] ? staticString(args[1], ctx) : ''
+    if (HTTP_VERBS.has(field) && arg0.startsWith('/')) {
       method = HTTP_VERBS.get(field)
-      pathNode = args[0]
+      pathText = arg0
       handlerArgs = args.slice(1)
-    } else if (field === 'Handle' && isStringNode(args[0]) && HTTP_VERBS.has(unquote(args[0].text).toUpperCase()) && isStringNode(args[1])) {
-      method = unquote(args[0].text).toUpperCase()
-      pathNode = args[1]
+    } else if (field === 'Handle' && args[0] && HTTP_VERBS.has(arg0.toUpperCase()) && arg1.startsWith('/')) {
+      method = arg0.toUpperCase()
+      pathText = arg1
       handlerArgs = args.slice(2)
-    } else if (field === 'HandleFunc' && isStringNode(args[0]) && unquote(args[0].text).startsWith('/')) {
+    } else if (field === 'HandleFunc' && arg0.startsWith('/')) {
       method = 'ANY'
-      pathNode = args[0]
+      pathText = arg0
       handlerArgs = args.slice(1)
-    } else if (field === 'Method' && isStringNode(args[0]) && HTTP_VERBS.has(unquote(args[0].text).toUpperCase()) && isStringNode(args[1])) {
-      method = unquote(args[0].text).toUpperCase()
-      pathNode = args[1]
+    } else if (field === 'Method' && args[0] && HTTP_VERBS.has(arg0.toUpperCase()) && arg1.startsWith('/')) {
+      method = arg0.toUpperCase()
+      pathText = arg1
       handlerArgs = args.slice(2)
-    } else if (field === 'AddRoute' && isStringNode(args[0]) && isStringNode(args[1])) {
-      method = unquote(args[0].text).toUpperCase()
-      pathNode = args[1]
+    } else if (field === 'AddRoute' && args[0] && arg1.startsWith('/')) {
+      method = arg0.toUpperCase()
+      pathText = arg1
       handlerArgs = args.slice(2)
+    } else if (field === 'Handle' && !args[1] && arg0.startsWith('/')) {
+      method = 'ANY'
+      pathText = arg0
+      handlerArgs = args.slice(1)
     } else {
       return false
     }
 
-    const prefix = groups.get(operandText) || ''
-    const routePath = joinRoutePath(prefix, unquote(pathNode.text))
+    let prefix = groups.get(operandText)
+    if (prefix === undefined && operandNode?.type === 'call_expression') {
+      prefix = groupPrefixFrom(operandNode, ctx)
+    }
+    const routePath = joinRoutePath(prefix || '', pathText)
     const line = lineOf(node)
     let endpointId = `endpoint:${relPath}#${method} ${routePath}`
     if (entities.has(endpointId)) endpointId = `${endpointId}@${line}`
@@ -1069,24 +1324,85 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
       summary: `${method} ${routePath}`,
     }, endpointId)
 
+    const trig = {
+      endpoint: endpointId,
+      name: handler?.name || '',
+      obj: handler?.obj || '',
+      kind: handler?.kind || 'func',
+      receiverType: handler?.receiverType || '',
+      file: relPath,
+      line,
+      lang: 'go',
+      via: 'route',
+    }
     if (handler?.node) {
       const handlerId = ensureFunctionEntity(handler.node, ctx, { name: handler.name, kind: 'handler' })
       addEdge({ src: endpointId, relation: 'biz_route', dst: handlerId, attrs: { line, via: 'route' }, confidence: 'medium' })
-      return true
+      trig.name = handler.name
+      trig.targetId = handlerId
     }
-    if (handler?.name) {
-      rawTriggers.push({
-        endpoint: endpointId,
-        name: handler.name,
-        obj: handler.obj || '',
-        kind: handler.kind || 'func',
-        file: relPath,
-        line,
-        lang: 'go',
-        via: 'route',
-      })
-    }
+    if (trig.name) rawTriggers.push(trig)
     return true
+  }
+
+  /** cron 注册（robfig/cron: AddFunc/AddJob/Schedule；gocron: Every(...).Do(fn)）→ 调度入口 */
+  function handleCron(node, callee, args, ctx) {
+    if (callee?.type !== 'selector_expression') return false
+    const field = callee.childForFieldName('field')?.text || ''
+    if (!CRON_FIELDS.has(field)) return false
+    const operand = callee.childForFieldName('operand')
+    const operandText = operand?.text || ''
+    if (field === 'Do' && !CRON_BUILDERS.test(operandText) && !/gocron/i.test(operandText)) return false
+    if (field !== 'Do' && !/cron|schedul|task/i.test(operandText) && !CRON_FIELDS.has(field)) return false
+
+    let schedule = ''
+    let fnArg = null
+    if (field === 'Do') {
+      schedule = 'gocron'
+      fnArg = args[0] || null
+    } else if (field === 'AddFunc' || field === 'AddJob' || field === 'Schedule') {
+      if (args.length >= 2) {
+        schedule = staticString(args[0], ctx) || 'cron'
+        fnArg = args[args.length - 1]
+      } else {
+        schedule = 'cron'
+        fnArg = args[0] || null
+      }
+    }
+    if (!fnArg) return false
+    const handler = handlerInfo(fnArg, ctx, 'CRON', schedule)
+    if (!handler) return false
+    if (handler.node) handler.name = 'cronJob'
+    const line = lineOf(node)
+    const trig = {
+      endpoint: `cron:${relPath}#${schedule}#${handler.name || 'job'}@${line}`,
+      schedule,
+      name: handler.name || '',
+      obj: handler.obj || '',
+      kind: handler.kind || 'func',
+      receiverType: handler.receiverType || '',
+      file: relPath,
+      line,
+      lang: 'go',
+      via: 'cron',
+    }
+    if (handler.node) {
+      const handlerId = ensureFunctionEntity(handler.node, ctx, { name: handler.name, kind: 'job' })
+      trig.targetId = handlerId
+    }
+    rawTriggers.push(trig)
+    return true
+  }
+
+  function addCallbackEdges(node, args, ctx) {
+    for (const rawArg of args) {
+      let arg = rawArg
+      while (arg && (arg.type === 'variadic_argument' || arg.type === 'parenthesized_expression')) arg = arg.namedChildren?.[0]
+      if (arg?.type === 'func_literal') {
+        const id = ensureFunctionEntity(arg, ctx, { name: `callback@${lineOf(arg)}`, kind: 'callback' })
+        rawCalls.push({ src: ctx.currentFunction, targetId: id, short: '', line: lineOf(node), kind: 'callback', lang: 'go' })
+      }
+    }
   }
 
   function handleCall(node, ctx) {
@@ -1094,10 +1410,18 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     const args = node.childForFieldName('arguments')?.namedChildren || []
     const route = handleRoute(node, fn, args, ctx)
     if (!ctx.currentFunction) return
+    if (fn?.type === 'func_literal') {
+      const id = ensureFunctionEntity(fn, ctx, { name: `callback@${lineOf(fn)}`, kind: 'callback' })
+      rawCalls.push({ src: ctx.currentFunction, targetId: id, short: '', line: lineOf(node), kind: 'callback', lang: 'go' })
+      return
+    }
+    if (route) return
 
     let callee = fn
     while (callee?.type === 'parenthesized_expression') callee = callee.namedChildren?.[0]
     if (!callee) return
+    if (callee.type === 'selector_expression' && handleCron(node, callee, args, ctx)) return
+    addCallbackEdges(node, args, ctx)
     if (callee.type === 'identifier') {
       const name = callee.text
       if (BUILTINS.has(name) || name === 'append') return
@@ -1154,6 +1478,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
         obj: operandText,
         receiverVar: operandText,
         receiverType,
+        receiverRawType: ctx.rawTypes?.get(operandText) || receiverType,
         line: lineOf(node),
         kind: 'method',
         lang: 'go',
@@ -1174,6 +1499,7 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
         obj: operandText,
         receiverVar: base,
         receiverType,
+        receiverRawType: structFields?.get(`${fieldName}:raw`) || receiverType,
         line: lineOf(node),
         kind: 'method',
         lang: 'go',
@@ -1198,8 +1524,8 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     }
     if (node.type === 'func_literal') {
       const scope = enterScope(node, ctx)
-      if (nodeEntity.has(node)) {
-        const id = nodeEntity.get(node)
+      if (nodeEntity.has(nodeKey(node))) {
+        const id = nodeEntity.get(nodeKey(node))
         walkChildren(node, { ...scope, currentFunction: id })
         return
       }
@@ -1212,9 +1538,11 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
       updateTypes(node, ctx)
       updatePatterns(node, ctx)
       rememberGroups(node, ctx)
+      rememberGormVars(node, ctx)
     } else if (node.type === 'assignment_expression') {
       updatePatterns(node, ctx)
       rememberGroups(node, ctx)
+      rememberGormVars(node, ctx)
     } else if (node.type === 'call_expression') {
       handleCall(node, ctx)
     } else if (isStringNode(node)) {
@@ -1230,13 +1558,42 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '' })
     }
   }
 
+  if (collectOnly) {
+    if (tree) tree.delete()
+    return {
+      relPath,
+      language: 'go',
+      packageName,
+      packageDir: path.posix.dirname(relPath),
+      decls,
+      parseError,
+      file: null,
+      entities: [],
+      edges: [],
+      rawCalls: [],
+      rawTriggers: [],
+      rawResources: [],
+      rawExtends: [],
+      imports,
+      exports: [],
+    }
+  }
+
   if (root) {
+    const rootTypes = new Map()
+    const rootRawTypes = new Map()
+    for (const [name, v] of sharedPkgVars) {
+      if (v.type) rootTypes.set(name, v.type)
+      if (v.rawType || v.type) rootRawTypes.set(name, v.rawType || v.type)
+    }
     walk(root, {
       currentFunction: null,
-      types: new Map(),
-      rawTypes: new Map(),
+      types: rootTypes,
+      rawTypes: rootRawTypes,
       valuePatterns: new Map(),
       topicVars: new Map(),
+      topicLists: new Map(),
+      gormVars: new Map(),
     })
     if (root.hasError?.()) parseError = parseError || 'syntax error'
     tree.delete()

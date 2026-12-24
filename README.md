@@ -45,7 +45,7 @@ atlas scan     # 扫描并生成业务流
 atlas serve    # 看板 http://127.0.0.1:47890/
 ```
 
-Go 适配产出：实体（function / method / struct / interface，按目录约定分层）、调用边（同包 / import 包 / receiver 方法）、组件 `http_endpoint`（Hertz / gin / echo / chi / net-http 路由）、`rpc`（Kitex）、`db`（GORM 表读写）、`mq`（Kafka topic），资源 `table` / `topic`。详见 `atlas-adapters/go/README.md`。
+Go 适配产出：实体（function / method / struct / interface，按目录约定分层）、调用边（同包 / import 包 / receiver 方法 / 闭包回调）、组件 `http_endpoint`（Hertz / gin / echo / chi / net-http 路由）、`rpc`（Kitex 服务端入口 + 客户端调用定向到目标服务）、`scheduler`（robfig/cron、gocron 注册）、`db`（GORM 表读写，支持 TableName 映射与链式变量）、`mq`（Kafka produce/consume，常量 topic 解析与回调入口），资源 `table` / `topic`。详见 `atlas-adapters/go/README.md`。
 
 ### 接到 AI 客户端（MCP）
 
@@ -208,8 +208,8 @@ hide: []
 - **外部子进程适配器夹具**：`atlas-demo/sample-external`（Node 脚本解析 Python）
   - python 文件 parsed 1 / unparsed 0，产出 function 实体
 - **Go 测试项目**：DomTok（255 个 `.go` 文件，Hertz + Kitex + GORM + Kafka）
-  - 实体 4,695（方法 3,155）｜调用边 7,019｜业务流 116（http 52、rpc 62、mq 2）
-  - 组件 190：http_endpoint 52、rpc 62、db 72、mq 4
+  - 实体 4,696（方法 3,155）｜调用边 7,295｜业务流 119（http 52、rpc 62、mq 5）
+  - 组件 257：http_endpoint 52、rpc 121（服务端入口 62 + 跨服务调用 59）、db 75、mq 9
 - **测试**：`mvn test` 通过（`SpiDiscoveryTest`、`SampleMixedTest`）
 - 已验证：CLI（init/scan/flows list/flows show/node）、HTTP 9 接口 + 静态页 + `/rescan`、MCP stdio（initialize/tools/list/tools/call，6 个工具）
 

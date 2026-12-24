@@ -73,12 +73,14 @@ public class FlowDeriver {
 
         Set<String> seenEdges = new HashSet<>();
         Map<String, Flow> flowByHandler = new HashMap<>();
+        Map<String, String> entryIdByHandler = new HashMap<>();
 
         for (Component entry : entries) {
             String handlerId = str(entry.attributes.get("handlerEntityId"));
             if (handlerId == null && !entry.implRefs.isEmpty()) handlerId = entry.implRefs.get(0);
             CodeEntity handler = entityById.get(handlerId);
             if (handler == null) continue;
+            entryIdByHandler.putIfAbsent(handlerId, entry.id);
 
             Flow existing = flowByHandler.get(handlerId);
             if (existing != null) {
@@ -202,21 +204,33 @@ public class FlowDeriver {
             if (!"rpc".equals(c.kind)) continue;
             String m = String.valueOf(c.attributes.getOrDefault("httpMethod", "ANY"));
             String p = normalizePath(str(c.attributes.get("path")));
-            if (p.isEmpty()) continue;
-            String targetService = str(c.attributes.get("targetService"));
             List<String> targetFlowIds = new ArrayList<>();
             List<String> targetEntryIds = new ArrayList<>();
-            List<Component> candidates = new ArrayList<>();
-            candidates.addAll(endpointIndex.getOrDefault(m + " " + p, Collections.emptyList()));
-            if (!"ANY".equals(m)) candidates.addAll(endpointIndex.getOrDefault("ANY " + p, Collections.emptyList()));
-            for (Component ep : candidates) {
-                if (targetService != null && ep.service != null && !serviceMatches(targetService, ep.service)) {
-                    continue;
-                }
-                Flow tf = flowByEntryId.get(ep.id);
+            // 直接目标（Go 外部适配器：RPC 客户端组件带 targetHandlerEntityId，指向目标 rpc 入口的 handler）
+            String directHandler = str(c.attributes.get("targetHandlerEntityId"));
+            if (directHandler != null) {
+                Flow tf = flowByHandler.get(directHandler);
                 if (tf != null) {
                     targetFlowIds.add(tf.id);
-                    targetEntryIds.add(ep.id);
+                    String eid = entryIdByHandler.get(directHandler);
+                    if (eid != null) targetEntryIds.add(eid);
+                }
+            }
+            if (targetFlowIds.isEmpty()) {
+                if (p.isEmpty()) continue;
+                String targetService = str(c.attributes.get("targetService"));
+                List<Component> candidates = new ArrayList<>();
+                candidates.addAll(endpointIndex.getOrDefault(m + " " + p, Collections.emptyList()));
+                if (!"ANY".equals(m)) candidates.addAll(endpointIndex.getOrDefault("ANY " + p, Collections.emptyList()));
+                for (Component ep : candidates) {
+                    if (targetService != null && ep.service != null && !serviceMatches(targetService, ep.service)) {
+                        continue;
+                    }
+                    Flow tf = flowByEntryId.get(ep.id);
+                    if (tf != null) {
+                        targetFlowIds.add(tf.id);
+                        targetEntryIds.add(ep.id);
+                    }
                 }
             }
             if (!targetFlowIds.isEmpty()) {
@@ -292,7 +306,7 @@ public class FlowDeriver {
     }
 
     private boolean isTrivial(CodeEntity m) {
-        if (!"method".equals(m.kind)) return true;
+        if (!"method".equals(m.kind) && !"function".equals(m.kind)) return true;
         String n = m.name == null ? "" : m.name;
         if (n.startsWith("lambda$") || n.equals("<init>") || n.equals("toString") || n.equals("equals")
                 || n.equals("hashCode") || n.equals("main")) return true;
