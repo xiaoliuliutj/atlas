@@ -140,6 +140,7 @@ export function analyzeDataAccess(ctx) {
       }
     }
     if (!adapter) continue
+    ctx.claimed?.dataaccess.add(site.id)
 
     const steps = site.chain
     // 链式类型/表变量传播（q := db.Model(&X{}) / tx := db.Begin() / s := e.NewSession()）

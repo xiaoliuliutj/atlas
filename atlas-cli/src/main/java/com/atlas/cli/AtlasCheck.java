@@ -12,7 +12,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -138,7 +137,9 @@ public class AtlasCheck {
         // 3) 未处理项：解析不了的形状，按种类归并
         Map<String, List<String>> groups = new LinkedHashMap<>();
         for (JsonNode u : readJsonl(atlas.resolve("facts/unresolved.jsonl"))) {
-            String kind = u.path("kind").asText("");
+            String baseKind = u.path("kind").asText("");
+            String shape = u.path("shape").asText("");
+            String kind = shape.isEmpty() ? baseKind : baseKind + ":" + shape;
             String sample = u.path("file").asText("") + ":" + u.path("line").asInt(0) + " " + u.path("expression").asText("");
             groups.computeIfAbsent(kind, k -> new ArrayList<>()).add(sample.trim());
             r.unhandledCount += 1;

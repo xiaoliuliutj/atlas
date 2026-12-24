@@ -283,6 +283,7 @@ export function analyzeMessaging(ctx) {
     if (adapter) {
       const direction = adapter.classify(site.field)
       if (!direction) continue
+      ctx.claimed?.messaging.add(site.id)
       let topics = []
       if (site.root?.kind === 'ident') {
         const hit = varTopics.get(`${scope}|${site.root.name}`)
@@ -298,6 +299,7 @@ export function analyzeMessaging(ctx) {
     }
     const conv = (conventionConsumers || []).find((c) => c.matches(site, recv))
     if (conv) {
+      ctx.claimed?.messaging.add(site.id)
       handleConventionConsumer(site, conv)
       continue
     }
@@ -315,6 +317,7 @@ export function analyzeMessaging(ctx) {
       const rule = registrar.matchRule(rules, site, recv, calleeId)
       const hint = registrar.hasMessagingHint(site.field, recv)
       if (rule || hint) {
+        ctx.claimed?.messaging.add(site.id)
         emitMessaging(site, registrar, rule ? 'mq-registrar-rule' : 'mq-registrar', 'consumes', [pick], handlerRes)
       } else if (!handlerRes.ambiguous) {
         addUnresolved({

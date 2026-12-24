@@ -78,7 +78,10 @@ export function analyzeEntries(ctx) {
         })
         addEntry(compId)
       }
-      if ((entries || []).length) break
+      if ((entries || []).length) {
+        ctx.claimed?.entries.add(site.id)
+        break
+      }
     }
   }
 }

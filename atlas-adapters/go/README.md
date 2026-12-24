@@ -165,6 +165,12 @@ export default {
 - 脚本抛异常或超时不会中断扫描，记进 unresolved（`script_error`）。
 - 覆盖度按调用点（文件:行）去重，约定和脚本的命中数写入 `.atlas/model/coverage.json`。
 
+## 候选聚类与外部依赖
+
+- 没被约定 / 插件 / 脚本认领的数据访问、注册形状，按形状归并成候选写进 unresolved（`kind: candidate`，带 `shape`、数量、样本）。
+- 模块外的包级调用（第三方库、内部库）变成外部实体（`kind: external`，`role: external_library`）并连调用边，不进业务流。
+- 出站 HTTP 调用（resty 链、URL 字面量）变成 `external_service` 组件，业务流里折叠显示；HTTP 客户端链不会被当成路由。
+
 ## 适配包核对（`atlas check`）
 
 ```bash

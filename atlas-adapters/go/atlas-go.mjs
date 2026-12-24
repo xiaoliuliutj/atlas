@@ -20,6 +20,8 @@ import { analyzeRoutes } from './analyzers/routes.mjs';
 import { analyzeDataAccess } from './analyzers/dataaccess.mjs';
 import { analyzeMessaging } from './analyzers/messaging.mjs';
 import { analyzeEntries } from './analyzers/entries.mjs';
+import { analyzeExternals } from './analyzers/externals.mjs';
+import { analyzeCandidates } from './analyzers/candidates.mjs';
 import { CONVENTIONS_FILE, createCoverage, layerPrior, loadConventions, symbolRuleFor } from './conventions.mjs';
 import { consumerMatchers, dataAccessAdapters, facadesOf, producerAdapters, schedulerAdapters, wrappersOf } from './adapters/conventions.mjs';
 import { createDeltaRunner, loadDeltaScripts } from './deltas.mjs';
@@ -416,6 +418,53 @@ for (const r of results) {
   }
 }
 
+// ---------- 5b) 外部库调用：包级函数调用指向模块外的第三方 / 内部库 → 外部实体 + 调用边 ----------
+// 解析器只记录项目内的包级调用；外部符号没有源码，用一个外部实体表示，不参与业务流展示
+const externalEntities = new Map();
+const externalEdges = new Set();
+const isThirdParty = (src) => String(src).split('/')[0].includes('.');
+const isInternal = (src) => !!modulePath && (src === modulePath || src.startsWith(modulePath + '/'));
+function externalEntity(importSource, name, file, line) {
+  const id = `go:ext:${importSource}.${name}`;
+  if (externalEntities.has(id)) return id;
+  externalEntities.set(id, true);
+  emit('entity', {
+    id,
+    kind: 'external',
+    name,
+    qualifiedName: `${importSource}.${name}`,
+    parentId: null,
+    service,
+    module: importSource,
+    lang: 'go',
+    layer: 'INFRASTRUCTURE',
+    role: 'external_library',
+    flowRole: 'value',
+    location: `${file}:${line}`,
+    annotations: [],
+    evidence: [{ file, line, rule: 'go:external', detail: importSource }],
+    confidence: 0.8,
+    tags: ['go', 'external', 'library'],
+    doc: null,
+    returnType: null,
+    arity: 0,
+  });
+  return id;
+}
+for (const r of results) {
+  for (const site of r.callSites || []) {
+    if (site.kind !== 'package' || !site.enclosingFunction || !site.field) continue;
+    const imp = site.callee?.importSource || site.root?.importSource || '';
+    if (!imp || isInternal(imp) || !isThirdParty(imp)) continue;
+    const from = 'go:' + site.enclosingFunction;
+    if (!byId.has(from)) continue;
+    const to = externalEntity(imp, site.field, r.relPath, site.line || 0);
+    if (from !== to && externalEdges.add(from + '>' + to)) {
+      emit('edge', { from, to, kind: 'calls', confidence: 0.8, evidenceFile: r.relPath, evidenceLine: site.line || 0, rule: 'go:external' });
+    }
+  }
+}
+
 // ---------- 6) 索引 / 符号解析 / 可插拔分析器 ----------
 const extraRoots = envJson('ATLAS_EXTRA_ROOTS') || [];
 const externalConstants = envJson('ATLAS_EXTERNAL_CONSTANTS') || {};
@@ -494,10 +543,14 @@ for (const h of rpcHandlers) {
   addEntry(compId);
 }
 
+// 已被约定 / 插件 / 脚本认领的调用点：候选聚类只看没被认领的
+const claimed = { routes: new Set(), dataaccess: new Set(), messaging: new Set(), entries: new Set(), externals: new Set() };
+
 const analyzerCtx = {
   results, index, resolver, adapters, service, hash8, rules,
   entityById: index.entityById,
   reverseCallers,
+  claimed,
   addComponent, addEntry, addResource, addUnresolved,
   conventions,
   coverage,
@@ -509,6 +562,8 @@ analyzeRoutes(analyzerCtx);
 analyzeDataAccess(analyzerCtx);
 analyzeMessaging(analyzerCtx);
 analyzeEntries(analyzerCtx);
+analyzeExternals(analyzerCtx);
+analyzeCandidates(analyzerCtx);
 
 // 6.3b 差异脚本执行出错（抛异常 / 超时）：进未解决项，不阻断扫描
 for (const { script, hook, message } of scriptErrors.values()) {

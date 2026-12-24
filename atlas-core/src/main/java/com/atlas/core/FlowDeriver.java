@@ -60,7 +60,7 @@ public class FlowDeriver {
                 entries.add(c);
                 continue;
             }
-            if ("rpc".equals(c.kind) || "db".equals(c.kind)) {
+            if ("rpc".equals(c.kind) || "db".equals(c.kind) || "external_service".equals(c.kind)) {
                 for (String impl : c.implRefs) {
                     compByMethod.putIfAbsent(impl, c);
                 }

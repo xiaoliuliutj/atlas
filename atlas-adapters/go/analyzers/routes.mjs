@@ -4,6 +4,7 @@
  */
 import { renderParts } from '../resolver.mjs'
 import { mountsOf } from '../adapters/conventions.mjs'
+import { CLIENT_SETUP_FIELDS } from './externals.mjs'
 
 const GROUP_FIELDS = new Set(['Group', 'Route'])
 
@@ -78,6 +79,13 @@ export function analyzeRoutes(ctx) {
     } catch {
       return false
     }
+  }
+
+  /** HTTP 客户端链（resty 等）不是路由器：通用兜底适配器不应把 c.restyClient.R()…Post("/x") 当成路由 */
+  function looksLikeHttpClient(site) {
+    if (site.chain.some((s) => CLIENT_SETUP_FIELDS.has(s.field))) return true
+    if (site.root?.isPackage && /(^|\/)net\/http$/.test(site.root.importSource || '')) return true
+    return /client|resty/i.test(site.root?.text || site.receiver?.text || '')
   }
 
   function adapterForSite(site) {
@@ -239,6 +247,7 @@ export function analyzeRoutes(ctx) {
     let routeAdapter = null
     for (const a of candidates) {
       if (!a.routeStep) continue
+      if (a.fallback && looksLikeHttpClient(site)) continue
       // 非 fallback 适配器要求接收者匹配（或分组变量）
       if (!a.fallback && !receiverMatches(a, recv, site) && !groupHit) continue
       const r = a.routeStep(step, hctx)
@@ -249,6 +258,7 @@ export function analyzeRoutes(ctx) {
       }
     }
     if (!route) continue
+    ctx.claimed?.routes.add(site.id)
 
     // 路径模板 = 接收者前缀 + 路由路径
     const pathResolved = resolver.resolveParts(route.pathArg.parts || [], file)
