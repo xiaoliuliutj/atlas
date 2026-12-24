@@ -123,7 +123,7 @@ public class ScanRunner {
             facts.services.addAll(part.services);
             facts.constants.putAll(part.constants);
         }
-        runExternalAdapters(root, config, facts);
+        FrameworkResult extFw = runExternalAdapters(root, config, facts);
         resolveAnnotationConstants(facts);
 
         // language coverage stats
@@ -146,6 +146,11 @@ public class ScanRunner {
             fw.entryComponentIds.addAll(r.entryComponentIds);
             fw.extraEdges.addAll(r.extraEdges);
         }
+        // 外部适配器产出的组件 / 资源 / 入口
+        mergeComponents(fw.components, extFw.components);
+        mergeResources(fw.resources, extFw.resources);
+        fw.entryComponentIds.addAll(extFw.entryComponentIds);
+        fw.extraEdges.addAll(extFw.extraEdges);
         // dedupe entry ids
         fw.entryComponentIds = new ArrayList<>(new LinkedHashSet<>(fw.entryComponentIds));
 
@@ -216,10 +221,12 @@ public class ScanRunner {
     /**
      * 外部语言适配器协议（v0）：让非 JVM 解析器以子进程方式接入。
      * 配置 adapters.external 列出的命令在项目根目录执行，env 带 ATLAS_PROJECT；
-     * stdout 每行一个 JSON：{"type":"entity|edge|call|file|service|constant","data":{...}}。
+     * stdout 每行一个 JSON：{"type":"entity|edge|call|file|service|constant|component|resource|entry","data":{...}}。
+     * component / resource / entry 为 v0.1 扩展：外部适配器可直接产出通用组件、资源与入口。
      */
-    private void runExternalAdapters(Path root, AtlasConfig config, FactBatch facts) {
-        if (config.adapters == null || config.adapters.external == null) return;
+    private FrameworkResult runExternalAdapters(Path root, AtlasConfig config, FactBatch facts) {
+        FrameworkResult ext = new FrameworkResult();
+        if (config.adapters == null || config.adapters.external == null) return ext;
         com.fasterxml.jackson.databind.ObjectMapper om = AtlasStore.jsonCompact();
         for (String cmd : config.adapters.external) {
             if (cmd == null || cmd.isBlank()) continue;
@@ -253,6 +260,9 @@ public class ScanRunner {
                                 String key = data.path("key").asText(null);
                                 if (key != null) facts.constants.put(key, data.path("value").asText(""));
                             }
+                            case "component" -> ext.components.add(om.treeToValue(data, Component.class));
+                            case "resource" -> ext.resources.add(om.treeToValue(data, Resource.class));
+                            case "entry" -> ext.entryComponentIds.add(data.asText());
                             default -> {
                             }
                         }
@@ -263,6 +273,7 @@ public class ScanRunner {
                 System.err.println("[atlas] external adapter failed: " + cmd + " -> " + e.getMessage());
             }
         }
+        return ext;
     }
 
     private void resolveAnnotationConstants(FactBatch facts) {

@@ -1,0 +1,14 @@
+{
+  "name": "atlas-go-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "星图 Atlas · Go 外部语言适配器（tree-sitter 解析 → JSONL 协议）",
+  "bin": {
+    "atlas-go": "./atlas-go.mjs"
+  },
+  "dependencies": {
+    "tree-sitter-wasms": "^0.1.13",
+    "web-tree-sitter": "^0.20.8"
+  }
+}

@@ -251,7 +251,8 @@ function flowGraphHtml(d) {
   (d.entities || []).forEach(e => { entById[e.id] = e; });
   (d.components || []).forEach(c => { compById[c.id] = c; });
   const edges = (d.edges || []).filter(e => ids.includes(e.from) && ids.includes(e.to));
-  const isFolded = id => compById[id] && compById[id].kind !== 'http_endpoint';
+  const entrySet = new Set(f.entryIds || []);
+  const isFolded = id => compById[id] && compById[id].kind !== 'http_endpoint' && !entrySet.has(id);
   const bizIds = ids.filter(id => !isFolded(id));
   // 层次只沿业务调用 / 入口边走；折叠组件统一放最后一列
   const layerEdges = edges.filter(e => e.kind !== 'uses_component' && bizIds.includes(e.from) && bizIds.includes(e.to));
@@ -331,7 +332,7 @@ function flowGraphHtml(d) {
       const parts = String(e.qualifiedName || '').split('.');
       sub = esc(parts.length > 1 ? parts.slice(-2).join('.') : (e.qualifiedName || ''));
     } else if (c) {
-      const entryComp = c.kind === 'http_endpoint';
+      const entryComp = c.kind === 'http_endpoint' || entrySet.has(id);
       cls += entryComp ? ' entry' : ' comp';
       badge = `<span class="gb">${esc(entryComp ? '入口' : c.kind)}</span>`;
       name = esc(c.name);

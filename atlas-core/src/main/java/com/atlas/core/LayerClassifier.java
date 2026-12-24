@@ -32,10 +32,13 @@ public class LayerClassifier {
         Map<String, CodeEntity> byId = new HashMap<>();
         for (CodeEntity e : facts.entities) byId.put(e.id, e);
 
+        // Java 规则只作用于 Java 实体；外部语言（go/ts/python…）的 layer 由适配器自行给出
         for (CodeEntity e : facts.entities) {
+            if (e.lang != null && !"java".equals(e.lang)) continue;
             if (isTypeEntity(e)) classifyType(e);
         }
         for (CodeEntity e : facts.entities) {
+            if (e.lang != null && !"java".equals(e.lang)) continue;
             if ("method".equals(e.kind) || "constructor".equals(e.kind)) {
                 classifyMethod(e, byId.get(e.parentId));
             }
