@@ -22,6 +22,7 @@ import { analyzeMessaging } from './analyzers/messaging.mjs';
 import { analyzeEntries } from './analyzers/entries.mjs';
 import { analyzeExternals } from './analyzers/externals.mjs';
 import { analyzeCandidates } from './analyzers/candidates.mjs';
+import { analyzeRecon } from './analyzers/recon.mjs';
 import { CONVENTIONS_FILE, createCoverage, layerPrior, loadConventions, symbolRuleFor } from './conventions.mjs';
 import { consumerMatchers, dataAccessAdapters, facadesOf, producerAdapters, schedulerAdapters, wrappersOf } from './adapters/conventions.mjs';
 import { createDeltaRunner, loadDeltaScripts } from './deltas.mjs';
@@ -545,12 +546,15 @@ for (const h of rpcHandlers) {
 
 // 已被约定 / 插件 / 脚本认领的调用点：候选聚类只看没被认领的
 const claimed = { routes: new Set(), dataaccess: new Set(), messaging: new Set(), entries: new Set(), externals: new Set() };
+// 调用点 id → 数据访问分析器解析出的接收者类型
+const resolvedReceivers = new Map();
 
 const analyzerCtx = {
   results, index, resolver, adapters, service, hash8, rules,
   entityById: index.entityById,
   reverseCallers,
   claimed,
+  resolvedReceivers,
   addComponent, addEntry, addResource, addUnresolved,
   conventions,
   coverage,
@@ -564,6 +568,11 @@ analyzeMessaging(analyzerCtx);
 analyzeEntries(analyzerCtx);
 analyzeExternals(analyzerCtx);
 analyzeCandidates(analyzerCtx);
+
+// 侦察：只在 atlas recon 时输出（ATLAS_RECON=1），scan 的输出不含这些行
+if (process.env.ATLAS_RECON) {
+  for (const cluster of analyzeRecon(analyzerCtx)) emit('recon', cluster);
+}
 
 // 6.3b 差异脚本执行出错（抛异常 / 超时）：进未解决项，不阻断扫描
 for (const { script, hook, message } of scriptErrors.values()) {

@@ -25,6 +25,32 @@ public class AiAnnotations {
     public List<ComponentPatch> patches = new ArrayList<>();
     /** 符号级规则：如 subscriptionRegistrar（自定义订阅注册函数）等，由语言适配器消费 */
     public List<Rule> rules = new ArrayList<>();
+    /**
+     * 语义标注：流摘要与业务域 / 业务对象（表模型 → 业务概念）/ 外部系统命名。
+     * 每条带证据和证据哈希；stale 表示证据哈希与当前代码不一致。由 atlas annotate --apply 校验后写入。
+     */
+    public List<Semantic> semantics = new ArrayList<>();
+
+    public static class Semantic {
+        /** flow | object | external */
+        public String kind;
+        /** 流 id / 实体 id / 组件 id */
+        public String target;
+        public String name;
+        public String summary;
+        public String domain;
+        public String evidenceHash;
+        public boolean stale;
+        public List<SemanticEvidence> evidence = new ArrayList<>();
+    }
+
+    public static class SemanticEvidence {
+        /** node（实体或组件）| entity（实体）| file（文件行） */
+        public String kind;
+        public String id;
+        public String file;
+        public int line;
+    }
 
     public static class LayerHint {
         /** packages 用：包/目录前缀（相对项目根，如 app/user）；entities 用：实体 id */

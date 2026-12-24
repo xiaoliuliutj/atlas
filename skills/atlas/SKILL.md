@@ -1,6 +1,6 @@
 ---
 name: atlas
-description: 用星图 Atlas 分析 Go 项目的结构与业务流；首次接入时做"风格差分"，产出适配包（约定、差异脚本、夹具、预期），并由独立上下文的审核者纠偏一次。适用于项目里有 .atlas/ 目录，或用户要梳理接口、调用链、数据表、变更影响时。
+description: 用星图 Atlas 分析 Go 项目的结构与业务流；首次接入时做"风格差分"，产出适配包（约定、差异脚本、夹具、预期），并由独立上下文的审核者纠偏一次。适用于项目里有 .atlas/ 目录，或用户要梳理接口、调用链、数据表、做语义标注或变更影响分析时。
 ---
 
 # Atlas 适配技能
@@ -13,9 +13,10 @@ description: 用星图 Atlas 分析 Go 项目的结构与业务流；首次接�
 ## 首次读取：风格差分
 
 1. 运行 `atlas scan`（没有约定时用内置插件），再看 `atlas check --json`。
-2. 把调用点按"被调符号 + 参数形状"聚类，每类看 3 个样本。
+2. 运行 `atlas recon`，读 `.atlas/recon.json`：调用点已按"被调符号 + 参数形状"聚类（数量 + 3 个样本），候选和未解决项来自同一次运行。
 3. 每个聚类对照常见写法（`atlas-adapters/go/README.md` 里的约定与插件），列出差异项：接收者来源、包装、参数位置、方法名、表名来源、目录分层。
 4. 每个差异项给出适配：能用约定表达的写进 `.atlas/conventions.yaml`；约定表达不了的写 `.atlas/adapters/*.mjs`。脚本只做归一化，不做抽取。
+5. 约定写完后重新运行 `atlas recon`（约定会改变接收者类型的解析）和 `atlas learn`。`atlas learn` 校验 `.atlas/conventions.yaml`，并列出每条约定认领的聚类及规模：handler 包装、数据访问、消费注册、调度注册的合计可以直接当 `expectHits` 的依据；mounts 的合计是挂载调用点数，覆盖度按挂载到的路由行计。
 
 ## 适配包
 
@@ -35,6 +36,17 @@ description: 用星图 Atlas 分析 Go 项目的结构与业务流；首次接�
 3. 审核者要么放行（`atlas check --record pass --note "..."`），要么驳回（`--record veto --note "..."`），驳回时必须指出具体的未匹配样本。
 4. 驳回后分析者修订一次，再跑 `atlas scan` 和 `atlas check`。
 5. **第二次必须放行。** 放行时运行 `atlas check --record pass --mark-unhandled`，把没处理成功的形状写进 `.atlas/unhandled.json` 和 `.atlas/unhandled.md`。
+
+## 语义标注
+
+1. `atlas annotate --emit` 生成证据包到 `.atlas/ai/packs/`：`flows.json`（业务流）、`entities.json`（表模型）、`externals.json`（外部依赖），每条带 `evidence` 和 `evidenceHash`。
+2. 读证据包和源码，把语义写进 `.atlas/ai/semantics.json`：`semantics` 数组，每条是 `kind`（`flow` / `object` / `external`）、`target`（流 id / 表模型实体 id / 外部依赖组件 id）、`name`、`summary`、`domain`，以及从证据包原样照抄的 `evidence` 和 `evidenceHash`。
+3. `atlas annotate --apply` 校验证据引用（节点 id、实体 id、文件行号必须存在）和哈希后写入 `.atlas/ai/annotations.json`；哈希变了的标为过期，被拒绝的条目会列出原因。
+4. `atlas check` 的"语义标注 N 条（过期 K）"按当前代码重算哈希；过期的标注重新读证据再标注。
+
+## 变更影响
+
+`atlas brief --diff <git 范围>` 生成 `.atlas/ai/packs/impact.json`：变更文件及行范围、受影响的业务流、表、外部系统，每条带文件行号，`inHunk` 表示该行本身在变更行范围内。据此写影响简报和风险假设，每条假设带文件行号。
 
 ## 交给人
 

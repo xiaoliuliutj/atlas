@@ -128,6 +128,8 @@ export function analyzeDataAccess(ctx) {
     const hints = { varTypeOf: (name) => varTypes.get(`${scope}|${name}`) }
     let recv = resolver.receiverTypeOf(site, file, hints)
     let adapter = daAdapters.find((a) => a.matches && a.matches(recv, site))
+    // 认领的调用点记下解析出的接收者类型（含链式变量传播），侦察沿用同一口径
+    if (adapter) ctx.resolvedReceivers?.set(site.id, recv)
     let inheritedSpecs = []
     if (!adapter && site.root?.kind === 'ident') {
       const hit = varTables.get(`${scope}|${site.root.name}`)

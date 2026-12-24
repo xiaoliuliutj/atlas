@@ -67,6 +67,10 @@ public class AtlasCheck {
         public int fixtureFailures;
         public int unhandledCount;
         public int vetoes;
+        public int annotations;
+        public int staleAnnotations;
+        /** {kind, target, name} */
+        public final List<Map<String, Object>> stale = new ArrayList<>();
 
         public boolean vetoBudgetLeft() {
             return vetoes < MAX_VETOES;
@@ -157,6 +161,12 @@ public class AtlasCheck {
         for (ReviewRound round : review.rounds) {
             if ("veto".equalsIgnoreCase(round.verdict)) r.vetoes += 1;
         }
+
+        // 5) 语义标注是否过期：按当前代码重算证据哈希
+        AtlasSemantics.Stale stale = AtlasSemantics.stale(root);
+        r.annotations = stale.total;
+        r.staleAnnotations = stale.items.size();
+        r.stale.addAll(stale.items);
         return r;
     }
 
@@ -202,7 +212,8 @@ public class AtlasCheck {
         sb.append("  预期 ").append(r.expectations.size()).append(" 条（不一致 ").append(r.expectationMismatches)
                 .append("）| 夹具 ").append(r.fixtures.size()).append(" 条（失败 ").append(r.fixtureFailures)
                 .append("）| 未处理 ").append(r.unhandledCount).append(" 项 | 审核：已驳回 ").append(r.vetoes)
-                .append(" 次（上限 ").append(MAX_VETOES).append("）\n");
+                .append(" 次（上限 ").append(MAX_VETOES).append("）| 语义标注 ").append(r.annotations)
+                .append(" 条（过期 ").append(r.staleAnnotations).append("）\n");
         for (Map<String, Object> e : r.expectations) {
             sb.append("  预期  ").append(e.get("kind")).append(":").append(e.get("id")).append("  ")
                     .append(e.get("expected")).append(" / ").append(e.get("actual")).append("  ")
@@ -218,6 +229,9 @@ public class AtlasCheck {
             List<?> samples = (List<?>) g.get("samples");
             if (!samples.isEmpty()) sb.append("  ").append(samples.get(0));
             sb.append("\n");
+        }
+        for (Map<String, Object> s : r.stale) {
+            sb.append("  过期标注  ").append(s.get("kind")).append(" ").append(s.get("target")).append("  ").append(s.get("name")).append("\n");
         }
         if (!r.vetoBudgetLeft()) {
             sb.append("  审核  驳回次数已用完：本次必须放行，未处理成功的形状用 --mark-unhandled 标出来\n");
@@ -235,6 +249,9 @@ public class AtlasCheck {
         doc.put("unhandledCount", r.unhandledCount);
         doc.put("vetoes", r.vetoes);
         doc.put("vetoBudgetLeft", r.vetoBudgetLeft());
+        doc.put("annotations", r.annotations);
+        doc.put("staleAnnotations", r.staleAnnotations);
+        doc.put("stale", r.stale);
         doc.put("expectations", r.expectations);
         doc.put("fixtures", r.fixtures);
         doc.put("unhandled", r.unhandled);

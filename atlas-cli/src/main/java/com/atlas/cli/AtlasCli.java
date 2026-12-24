@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,9 @@ import java.util.concurrent.CountDownLatch;
                 AtlasCli.ScanCmd.class,
                 AtlasCli.AnnotateCmd.class,
                 AtlasCli.CheckCmd.class,
+                AtlasCli.ReconCmd.class,
+                AtlasCli.LearnCmd.class,
+                AtlasCli.BriefCmd.class,
                 AtlasCli.FlowsCmd.class,
                 AtlasCli.NodeCmd.class,
                 AtlasCli.ServeCmd.class,
@@ -175,12 +179,10 @@ public class AtlasCli implements Runnable {
         }
     }
 
-    @Command(name = "annotate", description = "AI 语义层：语言无关的包/实体语义标注（生成 .atlas/ai/annotations.json，scan 时自动合并）")
-    static class AnnotateCmd implements Runnable {
+    @Command(name = "recon", description = "侦察：调用点按被调符号 + 参数形状聚类，连同候选与未解决项写入 .atlas/recon.json")
+    static class ReconCmd implements Runnable {
         @Option(names = {"--project", "-p"}, description = "项目根目录（默认当前目录）")
         Path project;
-        @Option(names = "--provider", description = "AI provider：openai（OpenAI 兼容端点，读 config ai.* 配置）或 file:<annotations.json>（离线/已审核标注）")
-        String provider;
         @Option(names = "--json", description = "以 JSON 输出摘要")
         boolean json;
 
@@ -188,6 +190,118 @@ public class AtlasCli implements Runnable {
         public void run() {
             Path root = resolveProject(project);
             try {
+                AtlasRecon.Result r = new AtlasRecon().run(root);
+                if (json) {
+                    Map<String, Object> out = new LinkedHashMap<>();
+                    out.put("file", r.file.toString());
+                    out.put("clusters", r.clusters);
+                    out.put("callPoints", r.callPoints);
+                    out.put("candidates", r.candidates);
+                    out.put("unresolved", r.unresolved);
+                    out.put("adapters", r.adapters);
+                    System.out.println(AtlasStore.json().writeValueAsString(out));
+                    return;
+                }
+                System.out.println("✓ 侦察完成 → " + r.file);
+                System.out.println("  适配器: " + String.join(" | ", r.adapters));
+                System.out.println("  聚类 " + r.clusters + " 个（调用点 " + r.callPoints + " 处）| 候选 " + r.candidates
+                        + " 类 | 未解决项 " + r.unresolved + " 项");
+                if (!r.top.isEmpty()) {
+                    System.out.println("  数量最多的聚类:");
+                    for (com.fasterxml.jackson.databind.JsonNode c : r.top) {
+                        com.fasterxml.jackson.databind.JsonNode s = c.path("samples").path(0);
+                        System.out.println("    " + c.path("count").asInt() + "  " + c.path("key").asText()
+                                + "  " + s.path("file").asText() + ":" + s.path("line").asInt());
+                    }
+                }
+            } catch (Exception e) {
+                System.err.println("侦察失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "learn", description = "校验 .atlas/conventions.yaml，并给出每条约定在侦察结果里认领的聚类规模（供填 .atlas/expectations.yaml）")
+    static class LearnCmd implements Runnable {
+        @Option(names = {"--project", "-p"}, description = "项目根目录（默认当前目录）")
+        Path project;
+        @Option(names = "--json", description = "以 JSON 输出")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasLearn learn = new AtlasLearn();
+                AtlasLearn.Result r = learn.run(root);
+                System.out.print(json ? learn.json(r) + "\n" : learn.text(r));
+                if (!r.ok()) System.exit(1);
+            } catch (Exception e) {
+                System.err.println("learn 失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "brief", description = "变更影响包：按 git 范围找出受影响的业务流、表、外部系统，写入 .atlas/ai/packs/impact.json")
+    static class BriefCmd implements Runnable {
+        @Option(names = {"--project", "-p"}, description = "项目根目录（默认当前目录）")
+        Path project;
+        @Option(names = "--diff", required = true, description = "git 范围（如 HEAD~1..HEAD、main...HEAD）")
+        String diff;
+        @Option(names = "--json", description = "以 JSON 输出影响包")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasBrief brief = new AtlasBrief();
+                AtlasBrief.Result r = brief.run(root, diff);
+                System.out.print(json ? brief.json(r) + "\n" : brief.text(r));
+            } catch (Exception e) {
+                System.err.println("生成影响包失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "annotate", description = "AI 语义层：--emit 生成语义标注的证据包，--apply 校验并入库语义标注；不带参数时按 provider 生成 .atlas/ai/annotations.json")
+    static class AnnotateCmd implements Runnable {
+        @Option(names = {"--project", "-p"}, description = "项目根目录（默认当前目录）")
+        Path project;
+        @Option(names = "--provider", description = "AI provider：openai（OpenAI 兼容端点，读 config ai.* 配置）或 file:<annotations.json>（离线/已审核标注）")
+        String provider;
+        @Option(names = "--emit", description = "生成语义标注的证据包到 .atlas/ai/packs/（业务流、表模型、外部依赖，每条带证据哈希）")
+        boolean emit;
+        @Option(names = "--apply", description = "校验 .atlas/ai/semantics.json 的证据引用和哈希后写入 .atlas/ai/annotations.json")
+        boolean apply;
+        @Option(names = "--json", description = "以 JSON 输出摘要")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                if (emit && apply) {
+                    System.err.println("--emit 和 --apply 不能同时使用");
+                    System.exit(1);
+                }
+                if (emit) {
+                    AtlasSemantics.EmitResult e = new AtlasSemantics().emit(root);
+                    System.out.println("✓ 证据包已生成 → " + e.dir);
+                    System.out.println("  业务流 " + e.flows + " | 表模型 " + e.objects + " | 外部依赖 " + e.externals);
+                    System.out.println("  下一步：读证据包，把语义写进 .atlas/ai/semantics.json（evidence 和 evidenceHash 原样照抄），再运行 atlas annotate --apply");
+                    return;
+                }
+                if (apply) {
+                    AtlasSemantics.ApplyResult a = new AtlasSemantics().apply(root);
+                    System.out.println("✓ 语义标注已写入 " + a.file);
+                    System.out.println("  入库 " + a.applied + " 条（其中过期 " + a.stale + " 条）| 拒绝 " + a.rejected + " 条");
+                    for (String x : a.rejections) System.out.println("   - " + x);
+                    if (a.rejected > 0) System.exit(1);
+                    return;
+                }
                 AtlasStore store = new AtlasStore(root);
                 store.init();
                 var graph = store.loadGraph();
