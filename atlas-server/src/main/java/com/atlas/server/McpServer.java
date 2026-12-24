@@ -116,6 +116,24 @@ public class McpServer {
                     }
                     case "atlas_search" -> data = service.search(s(args.get("q")));
                     case "atlas_get_context" -> data = service.context(listArg(args.get("ids")));
+                    case "atlas_get_history" -> {
+                        String id = s(args.get("id"));
+                        data = service.history(id);
+                        if (data == null) throw new IllegalArgumentException("node not found: " + id);
+                    }
+                    case "atlas_get_impact" -> {
+                        String id = s(args.get("id"));
+                        Object d = service.impact(id, parseIntOr(args.get("depth"), 3));
+                        if (d == null) throw new IllegalArgumentException("node not found: " + id);
+                        data = d;
+                    }
+                    case "atlas_get_related" -> {
+                        String id = s(args.get("id"));
+                        data = service.related(id);
+                        if (data == null) throw new IllegalArgumentException("node not found: " + id);
+                    }
+                    case "atlas_list_changes" -> data = service.changesView();
+                    case "atlas_list_virtual" -> data = service.virtualRefs();
                     default -> throw new IllegalArgumentException("unknown tool: " + name);
                 }
                 Map<String, Object> result = new LinkedHashMap<>();
@@ -148,7 +166,24 @@ public class McpServer {
                 "q", Map.of("type", "string"))));
         out.add(tool("atlas_get_context", "给 AI 的上下文包（v0 草案）", Map.of(
                 "ids", Map.of("type", "array", "items", Map.of("type", "string")))));
+        out.add(tool("atlas_get_history", "变更历史：节点所在文件的 Git 提交 + 功能级变更", Map.of(
+                "id", Map.of("type", "string"))));
+        out.add(tool("atlas_get_impact", "影响面：反向依赖（调用方/子类/入口）与波及业务流", Map.of(
+                "id", Map.of("type", "string"),
+                "depth", Map.of("type", "integer"))));
+        out.add(tool("atlas_get_related", "关联：虚索引软引用 + 所在业务流", Map.of(
+                "id", Map.of("type", "string"))));
+        out.add(tool("atlas_list_changes", "变更视图：功能级变更 + Git 实现级变更", Map.of()));
+        out.add(tool("atlas_list_virtual", "虚索引列表：change_pair / concept / note", Map.of()));
         return out;
+    }
+
+    private int parseIntOr(Object o, int dflt) {
+        try {
+            return Integer.parseInt(String.valueOf(o));
+        } catch (Exception e) {
+            return dflt;
+        }
     }
 
     private Map<String, Object> tool(String name, String desc, Map<String, Object> props) {

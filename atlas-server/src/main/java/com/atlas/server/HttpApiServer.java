@@ -56,10 +56,7 @@ public class HttpApiServer {
             String path = ex.getRequestURI().getRawPath();
             Map<String, String> query = parseQuery(ex.getRequestURI().getRawQuery());
             if (!path.startsWith("/api/")) {
-                if ("GET".equals(method) && ("/".equals(path) || "/index.html".equals(path))) {
-                    send(ex, 200, "text/html; charset=utf-8", demoPage().getBytes(StandardCharsets.UTF_8));
-                    return;
-                }
+                if ("GET".equals(method) && serveStatic(ex, path)) return;
                 sendJson(ex, 404, err("not_found"));
                 return;
             }
@@ -108,6 +105,43 @@ public class HttpApiServer {
             if (rest.equals("/context") && "GET".equals(method)) {
                 List<String> ids = AtlasService.parseCsvList(query.get("ids"));
                 sendJson(ex, 200, new ApiResponse<>(service.context(ids)));
+                return;
+            }
+            if (rest.equals("/changes") && "GET".equals(method)) {
+                sendJson(ex, 200, new ApiResponse<>(service.changesView()));
+                return;
+            }
+            if (rest.startsWith("/history/") && "GET".equals(method)) {
+                Object data = service.history(decode(rest.substring("/history/".length())));
+                if (data == null) sendJson(ex, 404, err("node_not_found"));
+                else sendJson(ex, 200, new ApiResponse<>(data));
+                return;
+            }
+            if (rest.startsWith("/impact/") && "GET".equals(method)) {
+                int depth = parseInt(query.get("depth"), 3);
+                Object data = service.impact(decode(rest.substring("/impact/".length())), depth);
+                if (data == null) sendJson(ex, 404, err("node_not_found"));
+                else sendJson(ex, 200, new ApiResponse<>(data));
+                return;
+            }
+            if (rest.startsWith("/related/") && "GET".equals(method)) {
+                Object data = service.related(decode(rest.substring("/related/".length())));
+                if (data == null) sendJson(ex, 404, err("node_not_found"));
+                else sendJson(ex, 200, new ApiResponse<>(data));
+                return;
+            }
+            if (rest.equals("/virtual") && "GET".equals(method)) {
+                sendJson(ex, 200, new ApiResponse<>(service.virtualRefs()));
+                return;
+            }
+            if (rest.equals("/cards") && "GET".equals(method)) {
+                sendJson(ex, 200, new ApiResponse<>(service.cardsList()));
+                return;
+            }
+            if (rest.equals("/card") && "GET".equals(method)) {
+                Object data = service.card(query.get("file"));
+                if (data == null) sendJson(ex, 404, err("card_not_found"));
+                else sendJson(ex, 200, new ApiResponse<>(data));
                 return;
             }
             if (rest.equals("/rescan") && "POST".equals(method)) {
@@ -166,20 +200,38 @@ public class HttpApiServer {
         }
     }
 
-    private String demoPage() {
-        return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>星图 Atlas · Demo</title>"
-                + "<style>body{font-family:Consolas,'Microsoft YaHei',monospace;margin:24px;background:#f6f5ef;color:#20251f}"
-                + "h1{font-size:18px}pre{background:#fff;border:1px solid #ccc;padding:10px;overflow:auto;max-height:60vh}"
-                + "button{padding:4px 10px;margin:2px;cursor:pointer} .row{display:flex;gap:14px} .col{flex:1;min-width:0}"
-                + "code{background:#eee;padding:0 4px}</style></head><body>"
-                + "<h1>星图 Atlas · Demo 只读看板</h1>"
-                + "<div class='row'><div class='col'><h3>总览</h3><pre id='ov'></pre><h3>业务流</h3><div id='flows'></div></div>"
-                + "<div class='col'><h3>详情</h3><pre id='detail'></pre></div></div>"
-                + "<script>"
-                + "const j=async u=>(await fetch(u)).json();"
-                + "j('/api/v0/overview').then(r=>ov.textContent=JSON.stringify(r.data,null,2));"
-                + "j('/api/v0/flows').then(r=>{flows.innerHTML=r.data.map(f=>`<button onclick=\"show('${f.id}')\">${f.name} <small>${f.kind} · ${f.service}</small></button>`).join('');});"
-                + "async function show(id){detail.textContent=JSON.stringify((await j('/api/v0/flows/'+id)).data,null,2);}"
-                + "</script></body></html>";
+    private boolean serveStatic(HttpExchange ex, String path) throws IOException {
+        String res;
+        String ct;
+        switch (path) {
+            case "/", "/index.html" -> {
+                res = "/web/index.html";
+                ct = "text/html; charset=utf-8";
+            }
+            case "/style.css" -> {
+                res = "/web/style.css";
+                ct = "text/css; charset=utf-8";
+            }
+            case "/app.js" -> {
+                res = "/web/app.js";
+                ct = "text/javascript; charset=utf-8";
+            }
+            default -> {
+                return false;
+            }
+        }
+        try (var in = HttpApiServer.class.getResourceAsStream(res)) {
+            if (in == null) return false;
+            send(ex, 200, ct, in.readAllBytes());
+            return true;
+        }
+    }
+
+    private static int parseInt(String s, int dflt) {
+        try {
+            return Integer.parseInt(s);
+        } catch (Exception e) {
+            return dflt;
+        }
     }
 }

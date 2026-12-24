@@ -1,6 +1,7 @@
 package com.atlas.cli;
 
 import com.atlas.core.FlowDeriver;
+import com.atlas.core.GitChangeExtractor;
 import com.atlas.core.LayerClassifier;
 import com.atlas.spi.FrameworkAdapter;
 import com.atlas.spi.LanguageAdapter;
@@ -8,6 +9,7 @@ import com.atlas.spi.ProjectContext;
 import com.atlas.spi.config.AtlasConfig;
 import com.atlas.spi.config.Overrides;
 import com.atlas.spi.model.CodeEntity;
+import com.atlas.spi.model.CommitInfo;
 import com.atlas.spi.model.Component;
 import com.atlas.spi.model.Evidence;
 import com.atlas.spi.model.FactBatch;
@@ -53,6 +55,8 @@ public class ScanRunner {
         public int resources;
         public int edges;
         public int files;
+        public int commits;
+        public int cards;
         public List<LanguageStat> languages = new ArrayList<>();
         public Map<String, Integer> componentsByKind = new LinkedHashMap<>();
         public Map<String, Integer> flowsByDomain = new LinkedHashMap<>();
@@ -185,6 +189,11 @@ public class ScanRunner {
 
         store.writeAll(graph, flows, facts);
 
+        // 7) 实现级变更（Git 历史）+ 文件卡草稿
+        List<CommitInfo> commits = new GitChangeExtractor().collect(root);
+        store.writeCommits(commits);
+        int cardsWritten = store.writeFileCards(graph, false);
+
         ScanSummary s = new ScanSummary();
         s.project = graph.project;
         s.durationMs = System.currentTimeMillis() - t0;
@@ -196,6 +205,8 @@ public class ScanRunner {
         s.resources = fw.resources.size();
         s.edges = edges.size();
         s.files = ctx.files.size();
+        s.commits = commits.size();
+        s.cards = cardsWritten;
         s.languages = langs;
         s.componentsByKind = compKinds;
         s.flowsByDomain = flowDomains;

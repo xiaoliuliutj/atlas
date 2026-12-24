@@ -8,8 +8,11 @@ import com.atlas.server.HttpApiServer;
 import com.atlas.server.McpServer;
 import com.atlas.spi.config.AtlasConfig;
 import com.atlas.spi.model.CodeEntity;
+import com.atlas.spi.model.CommitInfo;
 import com.atlas.spi.model.Component;
 import com.atlas.spi.model.Flow;
+import com.atlas.spi.model.FunctionalChange;
+import com.atlas.spi.model.VirtualRef;
 import com.atlas.store.AtlasStore;
 import picocli.CommandLine;
 import picocli.CommandLine.Command;
@@ -18,10 +21,13 @@ import picocli.CommandLine.Parameters;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 
 @Command(
@@ -35,7 +41,16 @@ import java.util.concurrent.CountDownLatch;
                 AtlasCli.FlowsCmd.class,
                 AtlasCli.NodeCmd.class,
                 AtlasCli.ServeCmd.class,
-                AtlasCli.McpCmd.class
+                AtlasCli.McpCmd.class,
+                AtlasCli.HistoryCmd.class,
+                AtlasCli.ImpactCmd.class,
+                AtlasCli.RelatedCmd.class,
+                AtlasCli.LinkCmd.class,
+                AtlasCli.UnlinkCmd.class,
+                AtlasCli.VirtualCmd.class,
+                AtlasCli.ChangeCmd.class,
+                AtlasCli.CardsCmd.class,
+                AtlasCli.ExportCmd.class
         })
 public class AtlasCli implements Runnable {
 
@@ -313,6 +328,416 @@ public class AtlasCli implements Runnable {
                 System.exit(1);
             }
         }
+    }
+
+    // ================= 迁自 bizctx 的原有 CLI 能力 =================
+
+    @Command(name = "history", description = "变更历史：节点（按所在文件）关联的 Git 提交 + 功能级变更")
+    static class HistoryCmd implements Runnable {
+        @Parameters(index = "0", description = "节点 id（实体/组件）")
+        String id;
+        @Option(names = {"--project", "-p"})
+        Path project;
+        @Option(names = "--json")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasService svc = AtlasService.load(root);
+                Map<String, Object> h = svc.history(id);
+                if (h == null) {
+                    System.err.println("未找到节点: " + id);
+                    System.exit(1);
+                }
+                if (json) {
+                    System.out.println(AtlasStore.json().writeValueAsString(h));
+                    return;
+                }
+                System.out.println("history " + id + "  file=" + h.get("file"));
+                @SuppressWarnings("unchecked") List<CommitInfo> cs = (List<CommitInfo>) h.get("commits");
+                System.out.println("  Git 提交 (" + cs.size() + ")");
+                for (CommitInfo c : cs) System.out.println("    " + shortHash(c.hash) + "  " + c.date + "  " + c.author + "  " + c.subject);
+                @SuppressWarnings("unchecked") List<FunctionalChange> fc = (List<FunctionalChange>) h.get("changes");
+                System.out.println("  功能级变更 (" + fc.size() + ")");
+                for (FunctionalChange c : fc) System.out.println("    [" + c.id + "] " + c.title + (c.intent == null ? "" : " — " + c.intent));
+            } catch (Exception e) {
+                System.err.println("查询失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "impact", description = "影响面：谁调用了它 / 继承了它 / 以它为入口（反向依赖）")
+    static class ImpactCmd implements Runnable {
+        @Parameters(index = "0", description = "节点 id")
+        String id;
+        @Option(names = "--depth", defaultValue = "3")
+        int depth;
+        @Option(names = {"--project", "-p"})
+        Path project;
+        @Option(names = "--json")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasService svc = AtlasService.load(root);
+                Map<String, Object> m = svc.impact(id, depth);
+                if (m == null) {
+                    System.err.println("未找到节点: " + id);
+                    System.exit(1);
+                }
+                if (json) {
+                    System.out.println(AtlasStore.json().writeValueAsString(m));
+                    return;
+                }
+                @SuppressWarnings("unchecked") List<Map<String, Object>> nodes = (List<Map<String, Object>>) m.get("nodes");
+                @SuppressWarnings("unchecked") List<FlowSummaryDto> flows = (List<FlowSummaryDto>) m.get("flows");
+                System.out.println("impact " + id + "  depth=" + depth + "  影响节点=" + nodes.size() + "  波及业务流=" + flows.size());
+                for (Map<String, Object> n : nodes) {
+                    System.out.println("  [d" + n.get("depth") + "] " + n.get("name") + "  (" + n.get("kind") + " · " + n.get("location") + ")");
+                }
+                for (FlowSummaryDto f : flows) System.out.println("  flow " + f.id + "  " + f.name);
+            } catch (Exception e) {
+                System.err.println("查询失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "related", description = "关联：虚索引里提到该节点的软引用 + 所在业务流")
+    static class RelatedCmd implements Runnable {
+        @Parameters(index = "0", description = "节点 id")
+        String id;
+        @Option(names = {"--project", "-p"})
+        Path project;
+        @Option(names = "--json")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasService svc = AtlasService.load(root);
+                Map<String, Object> m = svc.related(id);
+                if (m == null) {
+                    System.err.println("未找到节点: " + id);
+                    System.exit(1);
+                }
+                if (json) {
+                    System.out.println(AtlasStore.json().writeValueAsString(m));
+                    return;
+                }
+                @SuppressWarnings("unchecked") List<VirtualRef> refs = (List<VirtualRef>) m.get("refs");
+                @SuppressWarnings("unchecked") List<FlowSummaryDto> flows = (List<FlowSummaryDto>) m.get("flows");
+                System.out.println("related " + id + "  虚索引=" + refs.size() + "  业务流=" + flows.size());
+                for (VirtualRef r : refs) {
+                    System.out.println("  [" + r.kind + "] " + safe(r.label) + "  " + r.from + " ↔ " + r.to + (r.note == null ? "" : "  // " + r.note));
+                }
+                for (FlowSummaryDto f : flows) System.out.println("  flow " + f.id + "  " + f.name);
+            } catch (Exception e) {
+                System.err.println("查询失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "link", description = "新增虚索引（一跳软引用）：change_pair / concept / note")
+    static class LinkCmd implements Runnable {
+        @Parameters(index = "0", description = "from（节点 id / 文件 / 流 id）")
+        String from;
+        @Parameters(index = "1", description = "to（节点 id / 文件 / 流 id）")
+        String to;
+        @Option(names = "--kind", defaultValue = "change_pair")
+        String kind;
+        @Option(names = "--label")
+        String label;
+        @Option(names = "--note")
+        String note;
+        @Option(names = {"--project", "-p"})
+        Path project;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasStore store = new AtlasStore(root);
+                List<VirtualRef> refs = store.loadVirtualRefs();
+                VirtualRef r = new VirtualRef();
+                r.id = "vr-" + UUID.randomUUID().toString().substring(0, 8);
+                r.kind = kind;
+                r.from = from;
+                r.to = to;
+                r.label = label;
+                r.note = note;
+                r.createdAt = Instant.now().toString();
+                refs.add(r);
+                store.saveVirtualRefs(refs);
+                System.out.println("✓ 已添加虚索引 " + r.id + " [" + r.kind + "] " + from + " ↔ " + to + "（共 " + refs.size() + " 条）");
+            } catch (Exception e) {
+                System.err.println("添加失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "unlink", description = "删除虚索引")
+    static class UnlinkCmd implements Runnable {
+        @Parameters(index = "0", description = "虚索引 id")
+        String id;
+        @Option(names = {"--project", "-p"})
+        Path project;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasStore store = new AtlasStore(root);
+                List<VirtualRef> refs = store.loadVirtualRefs();
+                boolean removed = refs.removeIf(r -> id.equals(r.id));
+                if (!removed) {
+                    System.err.println("未找到虚索引: " + id);
+                    System.exit(1);
+                }
+                store.saveVirtualRefs(refs);
+                System.out.println("✓ 已删除虚索引 " + id + "（剩 " + refs.size() + " 条）");
+            } catch (Exception e) {
+                System.err.println("删除失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "virtual", description = "列出虚索引（change_pair / concept / note）")
+    static class VirtualCmd implements Runnable {
+        @Option(names = {"--project", "-p"})
+        Path project;
+        @Option(names = "--json")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasService svc = AtlasService.load(root);
+                List<VirtualRef> refs = svc.virtualRefs();
+                if (json) {
+                    System.out.println(AtlasStore.json().writeValueAsString(refs));
+                    return;
+                }
+                System.out.println("虚索引（" + refs.size() + "）");
+                for (VirtualRef r : refs) {
+                    System.out.println("  " + r.id + " [" + r.kind + "] " + safe(r.label) + "  " + r.from + " ↔ " + r.to);
+                    if (r.note != null && !r.note.isBlank()) System.out.println("      // " + r.note);
+                }
+            } catch (Exception e) {
+                System.err.println("查询失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "change", description = "功能级变更（需求/意图）补记", subcommands = {ChangeAddCmd.class, ChangeListCmd.class})
+    static class ChangeCmd implements Runnable {
+        @CommandLine.Spec
+        CommandLine.Model.CommandSpec spec;
+
+        @Override
+        public void run() {
+            spec.commandLine().usage(System.out);
+        }
+    }
+
+    @Command(name = "add", description = "补记一条功能级变更（写入 .atlas/cards/changes.yml）")
+    static class ChangeAddCmd implements Runnable {
+        @Option(names = "--title", required = true, description = "变更标题")
+        String title;
+        @Option(names = "--intent", description = "需求/意图")
+        String intent;
+        @Option(names = "--files", split = ",", description = "影响文件（逗号分隔）")
+        List<String> files;
+        @Option(names = "--commits", split = ",", description = "关联提交 hash（逗号分隔）")
+        List<String> commits;
+        @Option(names = {"--project", "-p"})
+        Path project;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasStore store = new AtlasStore(root);
+                List<FunctionalChange> list = store.loadFunctionalChanges();
+                FunctionalChange c = new FunctionalChange();
+                c.id = "ch-" + UUID.randomUUID().toString().substring(0, 8);
+                c.title = title;
+                c.intent = intent;
+                if (files != null) c.files.addAll(files);
+                if (commits != null) c.commits.addAll(commits);
+                c.source = "manual";
+                c.createdAt = Instant.now().toString();
+                list.add(0, c);
+                store.saveFunctionalChanges(list);
+                System.out.println("✓ 已添加功能级变更 " + c.id + "：" + c.title + "（共 " + list.size() + " 条）");
+            } catch (Exception e) {
+                System.err.println("添加失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "list", description = "列出功能级变更")
+    static class ChangeListCmd implements Runnable {
+        @Option(names = {"--project", "-p"})
+        Path project;
+        @Option(names = "--json")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasService svc = AtlasService.load(root);
+                List<FunctionalChange> list = svc.functionalChanges();
+                if (json) {
+                    System.out.println(AtlasStore.json().writeValueAsString(list));
+                    return;
+                }
+                System.out.println("功能级变更（" + list.size() + "）");
+                for (FunctionalChange c : list) {
+                    System.out.println("  " + c.id + "  " + c.title);
+                    if (c.intent != null && !c.intent.isBlank()) System.out.println("      intent: " + c.intent);
+                    if (c.files != null && !c.files.isEmpty()) System.out.println("      files: " + String.join(", ", c.files));
+                    if (c.commits != null && !c.commits.isEmpty()) System.out.println("      commits: " + String.join(", ", c.commits));
+                }
+            } catch (Exception e) {
+                System.err.println("查询失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "cards", description = "文件卡（文件卡 + 函数子卡）", subcommands = {CardsListCmd.class, CardsShowCmd.class})
+    static class CardsCmd implements Runnable {
+        @CommandLine.Spec
+        CommandLine.Model.CommandSpec spec;
+
+        @Override
+        public void run() {
+            spec.commandLine().usage(System.out);
+        }
+    }
+
+    @Command(name = "list", description = "列出文件卡")
+    static class CardsListCmd implements Runnable {
+        @Option(names = {"--project", "-p"})
+        Path project;
+        @Option(names = "--limit", defaultValue = "50")
+        int limit;
+        @Option(names = "--json")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasService svc = AtlasService.load(root);
+                List<Map<String, Object>> list = svc.cardsList();
+                if (json) {
+                    System.out.println(AtlasStore.json().writeValueAsString(list));
+                    return;
+                }
+                System.out.println("文件卡（" + list.size() + "）");
+                int n = 0;
+                for (Map<String, Object> c : list) {
+                    if (n++ >= limit) break;
+                    System.out.println("  " + c.get("file") + "  [函数 " + c.get("functions") + " · 类 " + c.get("classes") + "]  " + cut(String.valueOf(c.get("purpose")), 60));
+                }
+            } catch (Exception e) {
+                System.err.println("查询失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "show", description = "查看文件卡详情")
+    static class CardsShowCmd implements Runnable {
+        @Parameters(index = "0", description = "文件路径（相对项目根）")
+        String file;
+        @Option(names = {"--project", "-p"})
+        Path project;
+        @Option(names = "--json")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasService svc = AtlasService.load(root);
+                Map<String, Object> c = svc.card(file);
+                if (c == null) {
+                    System.err.println("未找到文件卡: " + file);
+                    System.exit(1);
+                }
+                if (json) {
+                    System.out.println(AtlasStore.json().writeValueAsString(c));
+                    return;
+                }
+                System.out.println("文件卡 " + c.get("file") + "  service=" + c.get("service"));
+                System.out.println("  职责: " + safe(String.valueOf(c.get("purpose"))));
+                System.out.println("  函数子卡: " + ((List<?>) c.get("functions")).size() + " · 入口: " + ((List<?>) c.get("endpoints")).size()
+                        + " · 涉及表: " + ((List<?>) c.get("tables")).size());
+                @SuppressWarnings("unchecked") List<Map<String, Object>> fns = (List<Map<String, Object>>) c.get("functions");
+                for (Map<String, Object> fn : fns) {
+                    System.out.println("  - " + fn.get("name") + "  " + fn.get("signature") + "  L" + fn.get("line")
+                            + "  调用×" + fn.get("callCount") + " 被调用×" + fn.get("calledByCount"));
+                }
+                @SuppressWarnings("unchecked") List<CommitInfo> commits = (List<CommitInfo>) c.get("commits");
+                System.out.println("  变更历史: " + commits.size() + " 个提交");
+                for (int i = 0; i < Math.min(5, commits.size()); i++) {
+                    CommitInfo ci = commits.get(i);
+                    System.out.println("    " + shortHash(ci.hash) + "  " + ci.date + "  " + ci.subject);
+                }
+            } catch (Exception e) {
+                System.err.println("查询失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "export", description = "导出 Markdown 概览报告（默认 .atlas/reports/overview.md）")
+    static class ExportCmd implements Runnable {
+        @Option(names = {"--project", "-p"})
+        Path project;
+        @Option(names = "--out", description = "输出文件（默认 .atlas/reports/overview.md）")
+        Path out;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasService svc = AtlasService.load(root);
+                String md = svc.exportMarkdown();
+                Path target;
+                if (out != null) {
+                    target = out.toAbsolutePath();
+                    Files.writeString(target, md);
+                } else {
+                    new AtlasStore(root).writeReport(md);
+                    target = root.resolve(".atlas/reports/overview.md");
+                }
+                System.out.println("✓ 已导出 " + target + "（" + md.length() + " 字符）");
+            } catch (Exception e) {
+                System.err.println("导出失败: " + e.getMessage());
+                System.exit(1);
+            }
+        }
+    }
+
+    private static String shortHash(String h) {
+        return h == null ? "-" : (h.length() > 7 ? h.substring(0, 7) : h);
     }
 
     private static String safe(String s) {

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星图 Atlas</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">星</div>
+      <div><b>星图 Atlas</b><span>AI 外接上下文库</span></div>
+    </div>
+    <div class="proj">
+      <span>项目</span>
+      <b id="projName">…</b>
+      <i id="projMeta"></i>
+    </div>
+    <nav id="nav">
+      <a data-view="overview" class="active"><span class="ic">◈</span>总览</a>
+      <a data-view="flows"><span class="ic">⇄</span>业务流<em id="navFlows"></em></a>
+      <a data-view="files"><span class="ic">▤</span>文件卡<em id="navFiles"></em></a>
+      <a data-view="changes"><span class="ic">◷</span>变更<em id="navCommits"></em></a>
+      <a data-view="virtual"><span class="ic">◇</span>虚索引<em id="navVirtual"></em></a>
+    </nav>
+    <div class="side-foot">
+      <div>Java / Spring 适配器 · 原生 HTML · 零依赖</div>
+      <div id="genAt"></div>
+    </div>
+  </aside>
+  <main>
+    <header class="topbar">
+      <h1 id="viewTitle">总览</h1>
+      <div class="search">
+        <input id="q" placeholder="搜索业务流 / 实体 / 组件 / 表（输入后回车或稍候）" autocomplete="off">
+        <div id="hits" class="hits hidden"></div>
+      </div>
+      <button id="rescan" class="btn" title="重新扫描项目">↻ 重扫</button>
+    </header>
+    <section id="view"></section>
+  </main>
+</div>
+<div id="panel" class="panel hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>
