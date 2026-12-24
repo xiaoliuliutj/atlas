@@ -1,8 +1,8 @@
 # 星图 Atlas
 
 > 北极星 Polaris 体系下的 **AI 外接上下文库**（Demo v0.1）。
-> 依附项目的即插即用分析器：一个 fat jar + 项目内 `.atlas/` 目录，扫描 Java / Spring 项目，产出结构 / 层 / 通用组件 / 业务流 / 证据，并通过 HTTP 与 MCP（stdio）提供给任意 AI 客户端。
-> 独立于 Jarvis：纯 JVM（JDK 17+），无 Node / Electron 依赖，不上传任何代码。
+> 依附项目的即插即用分析器：一个 fat jar + 项目内 `.atlas/` 目录，扫描 Java / Spring 项目，并通过外部适配器支持 Go 项目，产出结构 / 层 / 通用组件 / 业务流 / 证据，并通过 HTTP 与 MCP（stdio）提供给任意 AI 客户端。
+> 独立于 Jarvis：核心为纯 JVM（JDK 17+），不上传任何代码；Go 外部适配器需要本机 Node（见「Go 项目」一节）。
 
 ## 快速开始
 
@@ -21,6 +21,31 @@ atlas mcp                        # MCP stdio 服务（AI 客户端直接接入�
 ```
 
 无 jar 时可用 `bin/atlas` / `bin/atlas.cmd`（自动指向 `atlas-cli/target/atlas.jar`，并强制 UTF-8 输出）。
+
+### Go 项目
+
+Go 走「外部适配器」通道（纯静态代码分析，基于 tree-sitter，不调用任何模型），适配器脚本在 `atlas-adapters/go/`：
+
+```bash
+# 1) 一次性安装适配器依赖（Node + web-tree-sitter WASM）
+cd atlas-adapters/go && npm install
+
+# 2) 目标 Go 项目根目录初始化，并编辑 .atlas/config.yaml 加上适配器命令
+atlas init
+```
+
+```yaml
+adapters:
+  external:
+    - node E:/lhx/atlas/atlas-adapters/go/atlas-go.mjs
+```
+
+```bash
+atlas scan     # 扫描并生成业务流
+atlas serve    # 看板 http://127.0.0.1:47890/
+```
+
+Go 适配产出：实体（function / method / struct / interface，按目录约定分层）、调用边（同包 / import 包 / receiver 方法）、组件 `http_endpoint`（Hertz / gin / echo / chi / net-http 路由）、`rpc`（Kitex）、`db`（GORM 表读写）、`mq`（Kafka topic），资源 `table` / `topic`。详见 `atlas-adapters/go/README.md`。
 
 ### 接到 AI 客户端（MCP）
 
@@ -60,6 +85,7 @@ atlas/
   atlas-store/      .atlas 读写（YAML 配置/覆盖、JSONL facts、JSON model）
   atlas-server/     AtlasService + HTTP API（JDK HttpServer）+ MCP stdio
   atlas-cli/        picocli CLI（init / scan / flows / node / serve / mcp）
+  atlas-adapters/go/ Go 外部语言适配器（Node + tree-sitter，经 adapters.external 接入）
   atlas-demo/       夹具与示例（sample-mixed、sample-external、外部适配器示例）
   bin/              atlas / atlas.cmd 启动脚本
 ```
@@ -116,7 +142,7 @@ project: { name: "", build: auto }
 languages: ["auto"]        # auto 按特征文件探测；v0.1 内置 java
 frameworks: ["auto"]       # v0.1 内置 spring
 adapters:
-  external: []             # 预留：外部语言适配器命令（子进程 JSONL 协议）
+  external: []             # 外部语言适配器命令（子进程 JSONL 协议），如 Go: ["node <atlas>/atlas-adapters/go/atlas-go.mjs"]
 scan:
   roots: ["."]
   exclude: ["**/target/**", "**/build/**", "**/generated/**", "**/*Test.java", "**/node_modules/**", "**/.git/**", "**/.atlas/**"]
@@ -144,7 +170,7 @@ hide: []
   {"type":"file","data":{"path":"scripts/report.py","lang":"python","parsed":true}}
   {"type":"entity","data":{"id":"class:scripts/report.py#summarize","kind":"function","name":"summarize","qualifiedName":"scripts/report.py:summarize","service":"external-python","lang":"python","layer":"UNCLASSIFIED","location":"scripts/report.py:5","confidence":0.5}}
   ```
-  支持 `entity / edge / call / file / service / constant` 六种行。示例见 `atlas-demo/external-adapter-demo.mjs` 与 `atlas-demo/sample-external`。
+  支持 `entity / edge / call / file / service / constant / component / resource / entry` 九种行（后三种让外部语言直接产出通用组件、资源与业务流入口）。示例见 `atlas-demo/external-adapter-demo.mjs`、`atlas-demo/sample-external` 与 `atlas-adapters/go/`。
 - 混合语言项目：未实现适配器的语言文件计入 `unparsed`（`overview.languages[]`），Java 部分照常建模；跨语言连接只走通用组件映射（HTTP / RPC / MQ / DB），不猜同名调用
 - JVM 语言接入：实现 `com.atlas.spi.LanguageAdapter` 并通过 `ServiceLoader` 注册（`atlas-spi` 测试里有 `FakeLangAdapter` 验证）
 
@@ -181,6 +207,9 @@ hide: []
   - `flowGraph(create, createV2)` 并集子图检测出共享节点（`OrderAppService.createOrder` 等）
 - **外部子进程适配器夹具**：`atlas-demo/sample-external`（Node 脚本解析 Python）
   - python 文件 parsed 1 / unparsed 0，产出 function 实体
+- **Go 测试项目**：DomTok（255 个 `.go` 文件，Hertz + Kitex + GORM + Kafka）
+  - 实体 4,695（方法 3,155）｜调用边 7,019｜业务流 116（http 52、rpc 62、mq 2）
+  - 组件 190：http_endpoint 52、rpc 62、db 72、mq 4
 - **测试**：`mvn test` 通过（`SpiDiscoveryTest`、`SampleMixedTest`）
 - 已验证：CLI（init/scan/flows list/flows show/node）、HTTP 9 接口 + 静态页 + `/rescan`、MCP stdio（initialize/tools/list/tools/call，6 个工具）
 
@@ -190,4 +219,4 @@ hide: []
 - AI 标注（命名润色 / 分类建议 / 摘要）的触发与存储
 - MCP 工具最终命名与参数（v0 已按上述跑通）
 - `ai:` 配置段与 prompt 版本管理
-- 更多语言适配器（Kotlin/Go/TS/Python…）与更多框架适配器
+- 更多语言适配器（Kotlin/TS/Python…）与更多框架适配器
