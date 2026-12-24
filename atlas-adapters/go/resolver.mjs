@@ -115,6 +115,28 @@ export function createResolver(index, options = {}) {
     }
   }
 
+  /**
+   * 调用表达式作为链根时，取被调函数的声明返回类型：dao.DbUse(x) → *xorm.Engine、master() → *xorm.Engine。
+   * 只认唯一的包级 / 同包函数，且返回类型是单一类型（多返回值、接口返回跳过）。
+   */
+  function calleeReturnType(callee, file) {
+    if (!callee) return null
+    let ids = []
+    if (callee.kind === 'package' && callee.field) {
+      const dir = dirForImportSource(callee.importSource || '')
+      if (dir) ids = index.functionsByDirName.get(`${dir}|${callee.field}`) || []
+    } else if (callee.kind === 'func' && callee.name) {
+      const dir = fileInfo(file)?.dir || '.'
+      ids = index.functionsByDirName.get(`${dir}|${callee.name}`) || []
+    }
+    if (ids.length !== 1) return null
+    const ent = index.entityById.get(ids[0])
+    const ret = String(ent?.returnType || '').trim()
+    if (!ret || ret.startsWith('(') || ret.includes(',')) return null
+    const entFile = String(ent.location || '').split(':')[0] || file
+    return resolveTypeInfo(ret, '', entFile, {})
+  }
+
   /** http/cron/consumer 调用点根接收者 → 类型信息 */
   function receiverTypeOf(site, file, hints = null) {
     const root = site?.root || site?.receiver
@@ -125,6 +147,15 @@ export function createResolver(index, options = {}) {
         if (hit) return hit
       }
       const info = resolveTypeInfo(root.rawType || root.type || '', root.type || '', file, { importSource: root.importSource || '' })
+      if (!info.typeName) {
+        // 包级函数调用作为链根：dao.DbUse(x).Table(...) —— root 是包别名，最内层链步骤就是该函数
+        const imp = fileInfo(file)?.imports.get(root.name)
+        const last = site?.chain?.[site.chain.length - 1]
+        if (imp && last?.field) {
+          const ret = calleeReturnType({ kind: 'package', field: last.field, importSource: imp.source }, file)
+          if (ret?.typeName) return ret
+        }
+      }
       if (!info.typeName && root.initCallee && facades.length) {
         // 外部封装：x := pkg.GetDbInstance() 的返回类型由约定给出（源码不可见）
         const cands = symbolCandidates({ field: root.initCallee.field || root.initCallee.name, importSource: root.initCallee.importSource })
@@ -163,6 +194,10 @@ export function createResolver(index, options = {}) {
         importSource: root.importSource || root.callee?.importSource || '',
         constructorCallee: root.callee || null,
       })
+      if (!info.typeName) {
+        const ret = calleeReturnType(root.callee, file)
+        if (ret?.typeName) return ret
+      }
       return info
     }
     const info = resolveTypeInfo(root.rawType || root.type || '', root.type || '', file, { importSource: root.importSource || '' })

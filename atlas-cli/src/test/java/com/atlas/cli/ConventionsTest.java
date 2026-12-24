@@ -131,15 +131,25 @@ class ConventionsTest {
                 	db.Table(dao.RbRobot{}).Where("id = ?", 1).Find(&list)
                 }
 
+                // 链根是包级函数调用：接收者类型来自被调函数的声明返回类型
+                func QueryViaBinder() {
+                	var list []*dao.RbRobot
+                	dao.DbUse().Table(dao.RbRobot{}).Where("id = ?", 1).Find(&list)
+                }
+
                 func HandleA(b []byte) {}
                 func HandleB(b []byte) {}
                 """);
         write(tmp, "models/dao/dao.go", """
                 package dao
 
+                import "github.com/go-xorm/xorm"
+
                 type RbRobot struct{ Id int64 }
 
                 func (t *RbRobot) TableName() string { return "rb_robot" }
+
+                func DbUse() *xorm.Engine { return nil }
                 """);
         write(tmp, "cmd/consumer/main.go", """
                 package main
@@ -210,6 +220,8 @@ class ConventionsTest {
         JsonNode db = component(rows, "db", "Query · rb_robot");
         assertNotNull(db, "db component from facade type");
         assertEquals("rb_robot", db.path("attributes").path("tables").get(0).asText());
+        JsonNode viaBinder = component(rows, "db", "QueryViaBinder · rb_robot");
+        assertNotNull(viaBinder, "chain rooted at a package function call uses its declared return type");
 
         // 消费注册：map[topic]handler
         JsonNode a = component(rows, "mq", "consume topic_a");
