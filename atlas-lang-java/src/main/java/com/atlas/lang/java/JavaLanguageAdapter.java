@@ -75,6 +75,11 @@ public class JavaLanguageAdapter implements LanguageAdapter {
     }
 
     @Override
+    public void classify(ProjectContext ctx, FactBatch facts) {
+        new JavaLayerProfile().classify(facts);
+    }
+
+    @Override
     public Map<String, String> capabilities() {
         Map<String, String> m = new LinkedHashMap<>();
         m.put("callGraph", "heuristic-source-level");

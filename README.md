@@ -18,7 +18,27 @@ atlas flows show <id[,id2]>      # 单条 / 多条（并集）业务流详情
 atlas node <id>                  # 节点（实体/组件）详情
 atlas serve                      # 本地 HTTP API + 只读看板：http://127.0.0.1:47890/
 atlas mcp                        # MCP stdio 服务（AI 客户端直接接入）
+atlas annotate                   # AI 语义层：生成 .atlas/ai/annotations.json（scan 时自动合并）
 ```
+
+## 分层架构（语言无关为核心，语言/语义适配下沉）
+
+```
+驱动层        CLI（init / scan / annotate / flows / node / serve / mcp）
+查询暴露层    AtlasService · HTTP API · MCP · 看板
+核心推导层    图模型 · 业务流推导 · 跨服务映射 · 层解析（只认契约）· 标注合并
+语义层（AI）  atlas-ai：包/实体语义标注 · 额外组件/资源/入口 · 歧义消解（可选、可缓存）
+适配层（代码）atlas-lang-java + atlas-spring · atlas-adapters/go · 外部 JSONL 协议（语言专属规则都在这里）
+契约层        atlas-spi：Entity/Edge/Component/Resource/Entry/Evidence/Layer/FlowRole（无语言概念）
+存储层        atlas-store：.atlas/ facts(适配器) · ai/(AI 标注) · config/overrides(人) · model(结果)
+```
+
+- **契约层**只认通用字段：实体带 `kind` + `layer` + `flowRole`（`callable` 可调用体参与业务流 / `type` / `value` / `trivial`）；核心层不出现 java/go/spring/gorm 等语言概念
+- **代码适配层**：`LanguageAdapter.classify` 由各语言自己实现默认分层/流程角色（Java 的注解/包名规则在 `atlas-lang-java/JavaLayerProfile`，Go 的目录约定规则在 `atlas-adapters/go`），核心只做兜底与 overrides
+- **AI 语义层** `atlas-ai`：读语言无关的「包级摘要」，输出契约风格的 `AiAnnotations`（包/实体 layer、flowRole、额外组件/资源/入口，带 reason/置信度），写 `.atlas/ai/annotations.json`；`scan` 自动应用。合并优先级：**人工 overrides > AI 标注 > 适配器默认 > UNCLASSIFIED**
+  - `atlas annotate --provider openai`：OpenAI 兼容 Chat Completions（`config.yaml` 的 `ai.baseUrl/model/apiKeyEnv`，密钥只从环境变量读）
+  - `atlas annotate --provider file:<path>`：离线/已审核标注（demo 与测试用）
+  - schema 轻量校验（层枚举、实体引用、组件/入口引用），校验告警打印但不硬失败
 
 无 jar 时可用 `bin/atlas` / `bin/atlas.cmd`（自动指向 `atlas-cli/target/atlas.jar`，并强制 UTF-8 输出）。
 
@@ -65,7 +85,8 @@ MCP 工具（v0 草案）：`atlas_overview`、`atlas_list_flows`、`atlas_get_f
 ```
 <project>/.atlas/
   config.yaml        # 项目级配置（可提交）
-  overrides.yaml     # 人工修正（可提交）
+  overrides.yaml     # 人工修正（可提交，优先级最高）
+  ai/annotations.json# AI 语义层标注（可提交；scan 时自动合并）
   .gitignore         # 忽略 facts/ model/
   facts/*.jsonl      # entities / edges / components / resources / calls / files
   model/graph.json   # 统一图模型（实体、边、组件、资源、语言覆盖）
@@ -77,16 +98,17 @@ MCP 工具（v0 草案）：`atlas_overview`、`atlas_list_flows`、`atlas_get_f
 
 ```
 atlas/
-  atlas-spi/        语言适配器 & 框架适配器 SPI、统一事实 schema、配置/覆盖模型
+  atlas-spi/        契约层：统一事实 schema（CodeEntity/flowRole/AiAnnotations）、语言/框架适配器 SPI、配置/覆盖模型
   atlas-contract/   API DTO（v0 草案；AI 接入时冻结）
-  atlas-core/       LayerClassifier（层分类）、FlowDeriver（业务流推导/跨服务映射）
-  atlas-lang-java/  Java 语言适配器（JavaParser 源码级解析：实体/调用/注解/Javadoc/常量）
+  atlas-core/       语言无关核心：LayerClassifier（兜底 + 人工覆盖）、FlowDeriver（业务流推导/跨服务映射）
+  atlas-ai/         AI 语义层：包级摘要、provider（OpenAI 兼容 / file）、标注校验与应用
+  atlas-lang-java/  Java 语言适配器 + JavaLayerProfile（Java 默认分层/流程角色规则）
   atlas-spring/     Spring 框架适配器（MVC / Gateway / Feign / MyBatis / MQ / Scheduled）
-  atlas-store/      .atlas 读写（YAML 配置/覆盖、JSONL facts、JSON model）
+  atlas-store/      .atlas 读写（YAML 配置/覆盖、JSONL facts、JSON model、AI 标注）
   atlas-server/     AtlasService + HTTP API（JDK HttpServer）+ MCP stdio
-  atlas-cli/        picocli CLI（init / scan / flows / node / serve / mcp）
+  atlas-cli/        picocli CLI（init / scan / annotate / flows / node / serve / mcp）
   atlas-adapters/go/ Go 外部语言适配器（Node + tree-sitter，经 adapters.external 接入）
-  atlas-demo/       夹具与示例（sample-mixed、sample-external、外部适配器示例）
+  atlas-demo/       夹具与示例（sample-mixed、sample-external、sample-messy-go、外部适配器示例）
   bin/              atlas / atlas.cmd 启动脚本
 ```
 
@@ -95,12 +117,14 @@ atlas/
 1. 收集文件并应用排除规则（`target/`、`build/`、`node_modules/`、`.git/`、`.atlas/`、`*Test.java` 等）
 2. 语言适配器（ServiceLoader SPI）认领并解析 → 统一 facts（`CodeEntity` / `RawEdge` / `RawCall`）
 3. 外部适配器（`adapters.external` 子进程 JSONL 协议）补充其他语言事实
-4. 层/角色分类 + `overrides.yaml` 人工覆盖
-5. 框架适配器抽取通用组件与资源
-6. 业务流推导（确定性代码）
-7. 落盘 `.atlas/facts/*.jsonl` 与 `.atlas/model/*.json`
+4. 各语言适配器 `classify`：用本语言默认规则给出 layer / flowRole（核心层不认识具体语言）
+5. AI 语义层标注（`.atlas/ai/annotations.json` 存在时）合并：包/实体 layer、flowRole、额外组件/资源/入口
+6. 核心层兜底归一 + `overrides.yaml` 人工覆盖（优先级最高）
+7. 框架适配器抽取通用组件与资源
+8. 业务流推导（确定性代码，只看契约里的 layer / flowRole / 组件）
+9. 落盘 `.atlas/facts/*.jsonl` 与 `.atlas/model/*.json`
 
-### 层分类规则（Java / Spring，注解 + 包路径 + 命名 + 置信度）
+### 层分类规则（Java 适配层：`atlas-lang-java/JavaLayerProfile`，注解 + 包路径 + 命名 + 置信度）
 
 | 层 | 典型信号 | 默认呈现 |
 |---|---|---|
@@ -123,8 +147,8 @@ atlas/
 
 ### 业务流推导
 
-- 种子：每个 `http_endpoint`、`mq_consumer`、`scheduler` 组件
-- 从 handler 方法沿 `calls` 边走：支撑/未分类层穿透但不展示；通用组件（rpc/db/mq）折叠为节点；应用/领域层方法作为业务节点
+- 种子：每个 entry 组件（`http_endpoint`、`rpc`、mq consume、`scheduler`）
+- 从 handler 沿 `calls` 边走：`flowRole=callable` 才参与遍历（语言无关）；支撑/未分类层穿透但不展示；通用组件（rpc/db/mq）折叠为节点；应用/领域层作为业务节点
 - 多个入口命中同一 handler 方法 → 合并为同一流（aliases）
 - 流名：方法 Javadoc 首行 / `@Operation(summary)` / `@ApiOperation` / 兜底触发名
 - 业务域：写资源指纹主表（无表则服务名）；读/写按是否写表或发消息判定
@@ -210,13 +234,20 @@ hide: []
 - **Go 测试项目**：DomTok（255 个 `.go` 文件，Hertz + Kitex + GORM + Kafka）
   - 实体 4,696（方法 3,155）｜调用边 7,295｜业务流 119（http 52、rpc 62、mq 5）
   - 组件 257：http_endpoint 52、rpc 121（服务端入口 62 + 跨服务调用 59）、db 75、mq 9
-- **测试**：`mvn test` 通过（`SpiDiscoveryTest`、`SampleMixedTest`）
+- **AI 语义层夹具**：`atlas-demo/sample-messy-go`（5 个 Go 文件，非标准目录/命名：web/core/store/hub/beat，自定义 Mux、自定义 DAO、自定义消息总线、time.Ticker 定时）
+  - 无 AI 标注：仅 1 个 http_endpoint、1 条流（只有入口 ListOrders）、0 db/mq/scheduler
+  - 合并 `.atlas/ai/annotations.json`（13 条标注：5 包 + 2 实体 + 3 组件 + 2 资源 + 1 入口）后：2 条流（`GET /orders`: ListOrders → Process，折叠 db+mq；`定时巡检 Sweep`: Sweep，折叠 db）、4 个组件
+  - `atlas annotate --provider file:.atlas/ai/annotations.json` 走通标注写出 + schema 校验
+- **异构真实项目**：`gin-vue-admin`（389 个 `.go`，gin + GORM + cron，`enter.go` 包级变量注入、相对路径分组路由、链式 `.Use()` 中间件）
+  - 实体 1,794｜边 3,026｜业务流 202｜组件 521：http_endpoint 259（handler 全部绑定）、scheduler 5、db 257｜资源 50
+- **Java 回归**：`mall`（524 个 Java 文件）扫描结果与重构前一致：实体 4,770｜边 6,832｜流 247｜组件 1,163
+- **测试**：`mvn test` 通过（`SpiDiscoveryTest`、`SampleMixedTest`、`LegacyFeaturesTest`、`LayeredArchTest`）
 - 已验证：CLI（init/scan/flows list/flows show/node）、HTTP 9 接口 + 静态页 + `/rescan`、MCP stdio（initialize/tools/list/tools/call，6 个工具）
 
 ## 留待 AI 接入时定稿
 
 - `/context` 上下文包的字段与粒度（给 AI 喂什么）
-- AI 标注（命名润色 / 分类建议 / 摘要）的触发与存储
+- AI 标注的更多能力：歧义消解候选选择、业务词典（按业务线作用域）、约定规则沉淀
 - MCP 工具最终命名与参数（v0 已按上述跑通）
-- `ai:` 配置段与 prompt 版本管理
+- `ai:` 配置段的 prompt 版本管理
 - 更多语言适配器（Kotlin/TS/Python…）与更多框架适配器

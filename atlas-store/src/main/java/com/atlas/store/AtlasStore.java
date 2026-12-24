@@ -305,6 +305,30 @@ public class AtlasStore {
         return t.length() <= max ? t : t.substring(0, max - 1) + "…";
     }
 
+    // ================= AI 语义层标注 =================
+
+    public Path aiAnnotationsPath() {
+        return atlasDir.resolve("ai").resolve("annotations.json");
+    }
+
+    /** 读取 .atlas/ai/annotations.json（不存在返回 null；解析失败打印告警并返回 null） */
+    public com.atlas.spi.model.AiAnnotations readAiAnnotations() {
+        Path p = aiAnnotationsPath();
+        if (!Files.exists(p)) return null;
+        try {
+            return JSON.readValue(p.toFile(), com.atlas.spi.model.AiAnnotations.class);
+        } catch (Exception e) {
+            System.err.println("[atlas] AI 标注读取失败，已忽略: " + e.getMessage());
+            return null;
+        }
+    }
+
+    public void writeAiAnnotations(com.atlas.spi.model.AiAnnotations ann) throws IOException {
+        Path dir = atlasDir.resolve("ai");
+        Files.createDirectories(dir);
+        JSON.writeValue(aiAnnotationsPath().toFile(), ann);
+    }
+
     // ================= 报告 =================
 
     public void writeReport(String markdown) throws IOException {

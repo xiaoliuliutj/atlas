@@ -38,6 +38,7 @@ function walk(dir) {
             lang: "python",
             layer: "UNCLASSIFIED",
             role: "function",
+            flowRole: "callable",
             location: rel + ":" + line,
             confidence: 0.5,
           },

@@ -164,6 +164,11 @@ function inferTypeFromNode(node) {
       if (field.startsWith('New') && field.length > 3) return field.slice(3)
     }
   }
+  if (node.type === 'selector_expression') {
+    // 约定：导出字段/变量名与类型同名（var apiService = GroupApp.System.ApiService）
+    const field = node.childForFieldName('field')?.text || ''
+    if (field && /^[A-Z]/.test(field)) return field
+  }
   return ''
 }
 
@@ -204,7 +209,8 @@ function parameterInfo(parametersNode) {
 }
 
 function joinRoutePath(prefix, routePath) {
-  const a = String(prefix || '').replace(/\/+$/, '')
+  let a = String(prefix || '').replace(/\/+$/, '')
+  if (a && !a.startsWith('/')) a = '/' + a
   const b = String(routePath || '')
   const p = b.startsWith('/') ? b : `/${b}`
   const joined = `${a}${p}` || '/'
@@ -995,6 +1001,10 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
         if (field.startsWith('New') && field.length > 3) return field.slice(3)
       }
     }
+    if (expr.type === 'selector_expression') {
+      const field = expr.childForFieldName('field')?.text || ''
+      if (field && /^[A-Z]/.test(field)) return field
+    }
     return ''
   }
 
@@ -1075,7 +1085,11 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
     const operand = fn.childForFieldName('operand')
     const args = expr.childForFieldName('arguments')?.namedChildren || []
     if (['Default', 'New', 'NewRouter', 'NewServer', 'NewEngine'].includes(field)) return ''
-    if (field !== 'Group' && field !== 'Route') return ''
+    if (field !== 'Group' && field !== 'Route') {
+      // 链式中间件：x.Group("/info").Use(mw) 仍是同一分组，继续向内层解析
+      if (operand?.type === 'call_expression') return groupPrefixFrom(operand, ctx)
+      return ''
+    }
     const seg = staticString(args[0], ctx)
     if (!seg) return ''
     let prefix = groups.get(operand?.text || '')
@@ -1277,27 +1291,34 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
     let handlerArgs = []
     const arg0 = args[0] ? staticString(args[0], ctx) : ''
     const arg1 = args[1] ? staticString(args[1], ctx) : ''
-    if (HTTP_VERBS.has(field) && arg0.startsWith('/')) {
+    // gin 等框架的分组路由允许相对路径（如 group.GET("register", handler)）；仅当接收者像路由/分组时才放宽，避免误判 zap.Any("x", ...) 之类
+    const pathLike = (s) => !!s && !/\s/.test(s) && (s.startsWith('/') || /^[A-Za-z0-9_\-.$\{\}:*]+(\/[A-Za-z0-9_\-.$\{\}:*]+)*$/.test(s))
+    const routerLike = groups.has(operandText)
+      || (operandNode?.type === 'call_expression' && !!groupPrefixFrom(operandNode, ctx))
+      || /^(r|h|g|mux|router|routers|engine|group|groups|server|app|api|v\d+)$/i.test(operandText)
+      || /(router|group|engine|mux|hertz)/i.test(operandText)
+    const routed = (s) => pathLike(s) && (s.startsWith('/') || routerLike)
+    if (HTTP_VERBS.has(field) && routed(arg0)) {
       method = HTTP_VERBS.get(field)
       pathText = arg0
       handlerArgs = args.slice(1)
-    } else if (field === 'Handle' && args[0] && HTTP_VERBS.has(arg0.toUpperCase()) && arg1.startsWith('/')) {
+    } else if (field === 'Handle' && args[0] && HTTP_VERBS.has(arg0.toUpperCase()) && routed(arg1)) {
       method = arg0.toUpperCase()
       pathText = arg1
       handlerArgs = args.slice(2)
-    } else if (field === 'HandleFunc' && arg0.startsWith('/')) {
+    } else if (field === 'HandleFunc' && routed(arg0)) {
       method = 'ANY'
       pathText = arg0
       handlerArgs = args.slice(1)
-    } else if (field === 'Method' && args[0] && HTTP_VERBS.has(arg0.toUpperCase()) && arg1.startsWith('/')) {
+    } else if (field === 'Method' && args[0] && HTTP_VERBS.has(arg0.toUpperCase()) && routed(arg1)) {
       method = arg0.toUpperCase()
       pathText = arg1
       handlerArgs = args.slice(2)
-    } else if (field === 'AddRoute' && args[0] && arg1.startsWith('/')) {
+    } else if (field === 'AddRoute' && args[0] && routed(arg1)) {
       method = arg0.toUpperCase()
       pathText = arg1
       handlerArgs = args.slice(2)
-    } else if (field === 'Handle' && !args[1] && arg0.startsWith('/')) {
+    } else if (field === 'Handle' && !args[1] && routed(arg0)) {
       method = 'ANY'
       pathText = arg0
       handlerArgs = args.slice(1)

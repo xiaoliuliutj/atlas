@@ -1,5 +1,6 @@
 package com.atlas.cli;
 
+import com.atlas.ai.AiAnnotator;
 import com.atlas.contract.FlowDetailDto;
 import com.atlas.contract.FlowSummaryDto;
 import com.atlas.contract.NodeDetailDto;
@@ -34,10 +35,11 @@ import java.util.concurrent.CountDownLatch;
         name = "atlas",
         mixinStandardHelpOptions = true,
         version = "atlas 0.1.0 (demo)",
-        description = "星图 Atlas - AI 外接上下文库（依附项目的即插即用 Java/Spring 分析器）",
+        description = "星图 Atlas - AI 外接上下文库（语言无关的代码结构 / 业务流分析器，语言适配器可插拔）",
         subcommands = {
                 AtlasCli.InitCmd.class,
                 AtlasCli.ScanCmd.class,
+                AtlasCli.AnnotateCmd.class,
                 AtlasCli.FlowsCmd.class,
                 AtlasCli.NodeCmd.class,
                 AtlasCli.ServeCmd.class,
@@ -124,10 +126,54 @@ public class AtlasCli implements Runnable {
                 System.out.println("  服务: " + s.services + " | 实体: " + s.entities + "（方法 " + s.methods + "）| 边: " + s.edges);
                 System.out.println("  组件: " + s.components + " " + s.componentsByKind);
                 System.out.println("  业务流: " + s.flows + " | 资源: " + s.resources);
+                if (s.aiAnnotations > 0) System.out.println("  AI 语义标注: " + s.aiAnnotations + " 条（来自 .atlas/ai/annotations.json）");
                 System.out.println("  输出: " + root.resolve(".atlas").resolve("model") + "/graph.json, flows.json");
             } catch (Exception e) {
                 System.err.println("扫描失败: " + e.getMessage());
                 e.printStackTrace(System.err);
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "annotate", description = "AI 语义层：语言无关的包/实体语义标注（生成 .atlas/ai/annotations.json，scan 时自动合并）")
+    static class AnnotateCmd implements Runnable {
+        @Option(names = {"--project", "-p"}, description = "项目根目录（默认当前目录）")
+        Path project;
+        @Option(names = "--provider", description = "AI provider：openai（OpenAI 兼容端点，读 config ai.* 配置）或 file:<annotations.json>（离线/已审核标注）")
+        String provider;
+        @Option(names = "--json", description = "以 JSON 输出摘要")
+        boolean json;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasStore store = new AtlasStore(root);
+                store.init();
+                var graph = store.loadGraph();
+                AtlasConfig config = store.readConfig();
+                AiAnnotator.Result r = new AiAnnotator().run(root, graph, config, provider);
+                store.writeAiAnnotations(r.annotations);
+                if (json) {
+                    System.out.println(AtlasStore.json().writeValueAsString(r.annotations));
+                    return;
+                }
+                var a = r.annotations;
+                System.out.println("✓ AI 语义标注已写入 " + store.aiAnnotationsPath());
+                System.out.println("  provider=" + a.provider + (a.model == null ? "" : " model=" + a.model)
+                        + " | 包提示 " + (a.packages == null ? 0 : a.packages.size())
+                        + " | 实体提示 " + (a.entities == null ? 0 : a.entities.size())
+                        + " | 组件 " + (a.components == null ? 0 : a.components.size())
+                        + " | 资源 " + (a.resources == null ? 0 : a.resources.size())
+                        + " | 入口 " + (a.entries == null ? 0 : a.entries.size()));
+                if (r.warnings != null && !r.warnings.isEmpty()) {
+                    System.out.println("  校验告警 " + r.warnings.size() + " 条：");
+                    for (String w : r.warnings) System.out.println("   - " + w);
+                }
+                System.out.println("  重新运行 atlas scan 即可合并标注（优先级：人工 overrides > AI 标注 > 适配器默认）");
+            } catch (Exception e) {
+                System.err.println("AI 标注失败: " + e.getMessage());
                 System.exit(1);
             }
         }

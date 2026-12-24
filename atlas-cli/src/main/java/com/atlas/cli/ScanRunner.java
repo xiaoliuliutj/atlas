@@ -1,5 +1,6 @@
 package com.atlas.cli;
 
+import com.atlas.ai.AiAnnotationApplier;
 import com.atlas.core.FlowDeriver;
 import com.atlas.core.GitChangeExtractor;
 import com.atlas.core.LayerClassifier;
@@ -8,6 +9,7 @@ import com.atlas.spi.LanguageAdapter;
 import com.atlas.spi.ProjectContext;
 import com.atlas.spi.config.AtlasConfig;
 import com.atlas.spi.config.Overrides;
+import com.atlas.spi.model.AiAnnotations;
 import com.atlas.spi.model.CodeEntity;
 import com.atlas.spi.model.CommitInfo;
 import com.atlas.spi.model.Component;
@@ -57,6 +59,7 @@ public class ScanRunner {
         public int files;
         public int commits;
         public int cards;
+        public int aiAnnotations;
         public List<LanguageStat> languages = new ArrayList<>();
         public Map<String, Integer> componentsByKind = new LinkedHashMap<>();
         public Map<String, Integer> flowsByDomain = new LinkedHashMap<>();
@@ -126,10 +129,17 @@ public class ScanRunner {
         FrameworkResult extFw = runExternalAdapters(root, config, facts);
         resolveAnnotationConstants(facts);
 
+        // 1.5) 语言适配器自带的分层/流程角色规则（语言专属逻辑在适配层，核心层不感知）
+        for (LanguageAdapter a : activeLanguages) a.classify(ctx, facts);
+
+        // 1.6) AI 语义层标注（可选，.atlas/ai/annotations.json）：优先级 人工 override > AI 标注 > 适配器默认
+        AiAnnotations aiAnn = store.readAiAnnotations();
+        AiAnnotationApplier.apply(facts, aiAnn);
+
         // language coverage stats
         List<LanguageStat> langs = computeLanguageStats(ctx, facts);
 
-        // 2) 层 / 角色分类 + 人工覆盖
+        // 2) 层兜底归一 + 人工覆盖（核心层不内置任何语言规则）
         LayerClassifier classifier = new LayerClassifier();
         classifier.classify(ctx, facts);
         classifier.applyLayerOverrides(facts, overrides);
@@ -151,6 +161,14 @@ public class ScanRunner {
         mergeResources(fw.resources, extFw.resources);
         fw.entryComponentIds.addAll(extFw.entryComponentIds);
         fw.extraEdges.addAll(extFw.extraEdges);
+        // AI 语义层额外产出的组件 / 资源 / 入口
+        if (aiAnn != null) {
+            FrameworkResult aiFw = AiAnnotationApplier.extras(aiAnn);
+            mergeComponents(fw.components, aiFw.components);
+            mergeResources(fw.resources, aiFw.resources);
+            fw.entryComponentIds.addAll(aiFw.entryComponentIds);
+            fw.extraEdges.addAll(aiFw.extraEdges);
+        }
         // dedupe entry ids
         fw.entryComponentIds = new ArrayList<>(new LinkedHashSet<>(fw.entryComponentIds));
 
@@ -212,6 +230,7 @@ public class ScanRunner {
         s.files = ctx.files.size();
         s.commits = commits.size();
         s.cards = cardsWritten;
+        s.aiAnnotations = AiAnnotationApplier.hintCount(aiAnn);
         s.languages = langs;
         s.componentsByKind = compKinds;
         s.flowsByDomain = flowDomains;

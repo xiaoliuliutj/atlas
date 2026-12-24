@@ -16,6 +16,13 @@ public interface LanguageAdapter {
 
     FactBatch parse(ProjectContext ctx);
 
+    /**
+     * 语言自身的默认分层/角色规则（可选）：把该语言的约定（目录、注解、命名等）翻译成通用的
+     * layer / role / flowRole，核心层不感知任何语言特性。
+     */
+    default void classify(ProjectContext ctx, FactBatch facts) {
+    }
+
     default Map<String, String> capabilities() {
         return Collections.emptyMap();
     }

@@ -306,16 +306,8 @@ public class FlowDeriver {
     }
 
     private boolean isTrivial(CodeEntity m) {
-        if (!"method".equals(m.kind) && !"function".equals(m.kind)) return true;
-        String n = m.name == null ? "" : m.name;
-        if (n.startsWith("lambda$") || n.equals("<init>") || n.equals("toString") || n.equals("equals")
-                || n.equals("hashCode") || n.equals("main")) return true;
-        boolean business = m.layer == LayerRole.APPLICATION || m.layer == LayerRole.INFRASTRUCTURE;
-        if (!business) {
-            if ((n.startsWith("get") || n.startsWith("is")) && m.arity == 0) return true;
-            if (n.startsWith("set") && m.arity == 1) return true;
-        }
-        return false;
+        // 语言无关：是否可调用 / 是否进流由适配器给出的 flowRole 决定（callable 才参与遍历）
+        return !"callable".equals(m.flowRole);
     }
 
     private String topKey(Map<String, Integer> map) {

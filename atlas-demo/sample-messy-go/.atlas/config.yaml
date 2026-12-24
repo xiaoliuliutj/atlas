@@ -1,0 +1,28 @@
+version: 0
+project:
+  name: sample-messy-go
+  build: "auto"
+languages:
+- "auto"
+frameworks:
+- "auto"
+adapters:
+  external:
+  - "node ../../atlas-adapters/go/atlas-go.mjs"
+scan:
+  roots:
+  - "."
+  exclude:
+  - "**/node_modules/**"
+  - "**/.git/**"
+  - "**/.atlas/**"
+server:
+  host: "127.0.0.1"
+  port: 47890
+ai:
+  enabled: false
+  provider: ""
+  promptVersion: ""
+  baseUrl: ""
+  model: ""
+  apiKeyEnv: "ATLAS_AI_API_KEY"

@@ -1,0 +1,141 @@
+{
+  "version" : 0,
+  "provider" : "file:demo-ai",
+  "model" : "offline-demo",
+  "generatedAt" : "2026-12-24T05:00:00Z",
+  "packages" : [ {
+    "path" : "web",
+    "id" : null,
+    "layer" : "ENTRY",
+    "role" : "http_entry",
+    "flowRole" : null,
+    "confidence" : 0.8,
+    "reason" : "注册了 HTTP 路由 GET /orders，处理函数 ListOrders 为请求入口"
+  }, {
+    "path" : "core",
+    "id" : null,
+    "layer" : "APPLICATION",
+    "role" : "application_service",
+    "flowRole" : null,
+    "confidence" : 0.85,
+    "reason" : "Process 串起存储读取与消息发送，是业务编排"
+  }, {
+    "path" : "store",
+    "id" : null,
+    "layer" : "INFRASTRUCTURE",
+    "role" : "custom_dao",
+    "flowRole" : null,
+    "confidence" : 0.85,
+    "reason" : "DAO 封装数据访问（自定义存储封装，不依赖 gorm）"
+  }, {
+    "path" : "hub",
+    "id" : null,
+    "layer" : "INFRASTRUCTURE",
+    "role" : "custom_mq",
+    "flowRole" : null,
+    "confidence" : 0.85,
+    "reason" : "Bus 封装消息发送（push 到 order.events）"
+  }, {
+    "path" : "beat",
+    "id" : null,
+    "layer" : "APPLICATION",
+    "role" : "scheduled_job",
+    "flowRole" : null,
+    "confidence" : 0.8,
+    "reason" : "Boot 用 time.Ticker 周期触发 Sweep"
+  } ],
+  "entities" : [ {
+    "path" : null,
+    "id" : "go:func:beat/tick.go#Sweep",
+    "layer" : "APPLICATION",
+    "role" : "scheduled_job",
+    "flowRole" : "callable",
+    "confidence" : 0.8,
+    "reason" : "周期巡检任务的处理体"
+  }, {
+    "path" : null,
+    "id" : "go:func:beat/tick.go#callback@13",
+    "layer" : "SUPPORT",
+    "role" : "ticker_loop",
+    "flowRole" : null,
+    "confidence" : 0.6,
+    "reason" : "ticker 循环闭包，只转发到 Sweep"
+  } ],
+  "components" : [ {
+    "id" : "messy-db-dao-load",
+    "kind" : "db",
+    "framework" : "ai",
+    "name" : "DAO.Load · t_order_record",
+    "service" : "messy",
+    "attributes" : {
+      "tables" : [ "t_order_record" ],
+      "operation" : "read",
+      "sqlSource" : "custom"
+    },
+    "implRefs" : [ "go:func:store/fetch.go#DAO.Load" ],
+    "evidence" : [ {
+      "file" : "store/fetch.go",
+      "line" : 10,
+      "rule" : "ai:custom_storage",
+      "detail" : "DAO.Load/fetchRows 承担订单记录读取"
+    } ],
+    "location" : "store/fetch.go:10",
+    "confidence" : 0.7
+  }, {
+    "id" : "messy-mq-emit",
+    "kind" : "mq",
+    "framework" : "ai",
+    "name" : "produce order.events",
+    "service" : "messy",
+    "attributes" : {
+      "topic" : "order.events",
+      "direction" : "produce",
+      "mq" : "custom"
+    },
+    "implRefs" : [ "go:func:hub/bus.go#Bus.Emit" ],
+    "evidence" : [ {
+      "file" : "hub/bus.go",
+      "line" : 11,
+      "rule" : "ai:custom_mq",
+      "detail" : "Bus.Emit → push(ctx, \"order.events\")"
+    } ],
+    "location" : "hub/bus.go:11",
+    "confidence" : 0.7
+  }, {
+    "id" : "messy-cron-sweep",
+    "kind" : "scheduler",
+    "framework" : "ai",
+    "name" : "定时巡检 Sweep [每 1 分钟]",
+    "service" : "messy",
+    "attributes" : {
+      "schedule" : "every 1m (time.Ticker)",
+      "handlerEntityId" : "go:func:beat/tick.go#Sweep",
+      "source" : "ai"
+    },
+    "implRefs" : [ "go:func:beat/tick.go#Sweep" ],
+    "evidence" : [ {
+      "file" : "beat/tick.go",
+      "line" : 14,
+      "rule" : "ai:custom_scheduler",
+      "detail" : "Boot 里 time.NewTicker(1m) 周期调用 Sweep"
+    } ],
+    "location" : "beat/tick.go:14",
+    "confidence" : 0.65
+  } ],
+  "resources" : [ {
+    "id" : "table:t_order_record",
+    "kind" : "table",
+    "name" : "t_order_record",
+    "service" : "messy",
+    "operations" : [ "read" ],
+    "evidence" : [ ]
+  }, {
+    "id" : "topic:order.events",
+    "kind" : "topic",
+    "name" : "order.events",
+    "service" : "messy",
+    "operations" : [ "produce" ],
+    "evidence" : [ ]
+  } ],
+  "entries" : [ "messy-cron-sweep" ]
+}

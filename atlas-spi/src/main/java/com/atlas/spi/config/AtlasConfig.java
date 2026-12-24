@@ -39,6 +39,9 @@ public class AtlasConfig {
         public boolean enabled = false;
         public String provider = "";
         public String promptVersion = "";
+        public String baseUrl = "";
+        public String model = "";
+        public String apiKeyEnv = "ATLAS_AI_API_KEY";
     }
 
     public static AtlasConfig defaults() {

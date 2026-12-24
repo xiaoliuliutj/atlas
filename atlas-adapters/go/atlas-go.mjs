@@ -176,6 +176,7 @@ for (const r of results) {
       lang: 'go',
       layer,
       role: kind === 'method' ? 'go_method' : (kind === 'function' ? 'go_function' : `go_${kind}`),
+      flowRole: kind === 'method' || kind === 'function' ? 'callable' : (kind === 'struct' || kind === 'interface' ? 'type' : 'value'),
       location: `${e.file_path}:${e.start_line || 1}`,
       annotations: [],
       evidence: [{ file: e.file_path, line: e.start_line || 1, rule: 'go:parse', detail: e.type }],

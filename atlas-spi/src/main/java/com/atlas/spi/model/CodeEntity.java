@@ -11,9 +11,11 @@ public class CodeEntity {
     public String parentId;
     public String service;
     public String module;
-    public String lang = "java";
+    public String lang;
     public LayerRole layer = LayerRole.UNCLASSIFIED;
     public String role;
+    /** 语言无关的流程角色：callable（可调用体，参与业务流遍历）/ type / value / trivial（可调用但不进流，如 getter） */
+    public String flowRole;
     public String location;
     public List<AnnotationInfo> annotations = new ArrayList<>();
     public List<Evidence> evidence = new ArrayList<>();

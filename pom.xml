@@ -14,6 +14,7 @@
     <module>atlas-spi</module>
     <module>atlas-contract</module>
     <module>atlas-core</module>
+    <module>atlas-ai</module>
     <module>atlas-lang-java</module>
     <module>atlas-spring</module>
     <module>atlas-store</module>
@@ -47,6 +48,11 @@
       <dependency>
         <groupId>com.atlas</groupId>
         <artifactId>atlas-core</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.atlas</groupId>
+        <artifactId>atlas-ai</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>
