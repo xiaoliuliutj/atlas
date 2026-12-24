@@ -59,7 +59,13 @@ function bind() {
   });
   $('#rescan').addEventListener('click', doRescan);
   bindSearch();
+  window.addEventListener('resize', () => {
+    clearTimeout(window.__fitT);
+    window.__fitT = setTimeout(() => fitGraphs($('#flowDetail')), 150);
+  });
   document.addEventListener('click', e => {
+    const tl = e.target.closest('[data-toggle-list]');
+    if (tl) { toggleFlowList(); return; }
     const n = e.target.closest('[data-node]');
     if (n) { openNode(n.dataset.node); return; }
     const a = e.target.closest('[data-act]');
@@ -187,7 +193,8 @@ function renderFlows() {
     <div class="list" id="flowList">${list.map(flowRow).join('') || '<div class="empty">没有匹配的业务流</div>'}</div>
   </div>`;
   const detail = S.flowId && S.flowDetail ? flowDetailHtml(S.flowDetail) : '<div class="empty">从左侧选择一条业务流</div>';
-  $('#view').innerHTML = `<div class="split">${left}<div class="pane"><div class="detail" id="flowDetail">${detail}</div></div></div>`;
+  $('#view').innerHTML = `<div class="split${S.flowListCollapsed ? ' collapsed' : ''}">${left}<div class="pane"><div class="detail" id="flowDetail">${detail}</div></div></div>`;
+  fitGraphs($('#flowDetail'));
   const refreshList = () => {
     $('#flowList').innerHTML = filterFlows().map(flowRow).join('') || '<div class="empty">没有匹配的业务流</div>';
   };
@@ -216,7 +223,8 @@ function flowDetailHtml(d) {
     return `<div class="row click" data-node="${esc(c.id)}"><div class="r1"><span class="badge">${esc(c.kind)}</span><b>${esc(c.name)}</b></div><div class="r2">${esc(attr).slice(0, 220)}</div></div>`;
   }).join('') || '<div class="muted">—</div>';
   const ev = (f.evidence || []).slice(0, 8).map(e => `<div class="xrow" style="font-size:11px">${esc(e.file)}:${e.line} <span class="muted">${esc(e.rule || '')}</span> ${esc(e.detail || '')}</div>`).join('') || '<span class="muted">—</span>';
-  return `<h2>${esc(f.name)}</h2>
+  return `<div class="detail-tools"><button class="btn sm" data-toggle-list>${S.flowListCollapsed ? '展开列表' : '收起列表'}</button></div>
+  <h2>${esc(f.name)}</h2>
   <div class="kv">
     <span>id <b>${esc(f.id)}</b></span>
     <span>类型 <span class="badge k-${esc(f.kind)}">${esc(f.kind)}</span></span>
@@ -227,9 +235,137 @@ function flowDetailHtml(d) {
     <span>边 <b>${(d.edges || []).length}</b></span>
   </div>
   <div class="doc">触发：<code>${esc(f.trigger || '')}</code>${f.aliases && f.aliases.length ? '　别名：' + f.aliases.map(a => `<code>${esc(a)}</code>`).join(' ') : ''}${f.subflows && f.subflows.length ? '　跨服务子流：' + f.subflows.map(a => `<code>${esc(a)}</code>`).join(' ') : ''}</div>
+  <h4>业务流图 <small class="muted" style="font-weight:400">实线=业务调用 · 虚线=通用组件 · 点节点看详情</small></h4>
+  ${flowGraphHtml(d)}
   <h4>业务节点（${(f.businessNodes || []).length}）</h4>${steps}
   <h4>折叠组件（${(f.collapsedComponents || []).length}）</h4>${comps}
   <h4>证据</h4>${ev}`;
+}
+
+/* 业务流程图形视图：入口 → 业务节点（实线）→ 通用组件（虚线），按层从左到右排版 */
+function flowGraphHtml(d) {
+  const f = d.flow;
+  const ids = [...new Set(f.nodeIds || [])];
+  if (!ids.length) return '';
+  const entById = {}, compById = {};
+  (d.entities || []).forEach(e => { entById[e.id] = e; });
+  (d.components || []).forEach(c => { compById[c.id] = c; });
+  const edges = (d.edges || []).filter(e => ids.includes(e.from) && ids.includes(e.to));
+  const isFolded = id => compById[id] && compById[id].kind !== 'http_endpoint';
+  const bizIds = ids.filter(id => !isFolded(id));
+  // 层次只沿业务调用 / 入口边走；折叠组件统一放最后一列
+  const layerEdges = edges.filter(e => e.kind !== 'uses_component' && bizIds.includes(e.from) && bizIds.includes(e.to));
+  const adj = {};
+  bizIds.forEach(i => { adj[i] = []; });
+  layerEdges.forEach(e => { adj[e.from].push(e.to); });
+  const level = {};
+  let roots = (f.entryIds || []).filter(i => bizIds.includes(i));
+  if (!roots.length) roots = bizIds.filter(i => !layerEdges.some(e => e.to === i));
+  if (!roots.length && bizIds.length) roots = [bizIds[0]];
+  const q = [...roots];
+  roots.forEach(r => { level[r] = 0; });
+  while (q.length) {
+    const u = q.shift();
+    for (const v of (adj[u] || [])) {
+      if (level[v] === undefined) { level[v] = level[u] + 1; q.push(v); }
+    }
+  }
+  let maxL = 0;
+  Object.values(level).forEach(v => { if (v > maxL) maxL = v; });
+  bizIds.forEach(i => { if (level[i] === undefined) level[i] = maxL; });
+  const compCol = maxL + 1;
+  ids.filter(isFolded).forEach(i => { level[i] = compCol; });
+  const nCols = compCol + 1;
+  const cols = Array.from({ length: nCols }, () => []);
+  ids.forEach(i => cols[level[i]].push(i));
+  for (let l = 1; l < compCol; l++) {
+    const prevIdx = {};
+    cols[l - 1].forEach((id, i) => { prevIdx[id] = i; });
+    cols[l].sort((a, b) => {
+      const sc = id => {
+        const ins = layerEdges.filter(e => e.to === id && prevIdx[e.from] !== undefined).map(e => prevIdx[e.from]);
+        return ins.length ? ins.reduce((x, y) => x + y, 0) / ins.length : 1e6;
+      };
+      return sc(a) - sc(b);
+    });
+  }
+  const W = 188, H = 50, CG = 30, RG = 14, PAD = 14;
+  const maxRows = Math.max(...cols.map(c => c.length));
+  const width = PAD * 2 + nCols * W + (nCols - 1) * CG;
+  const height = PAD * 2 + maxRows * H + (maxRows - 1) * RG;
+  const pos = {};
+  cols.forEach((col, l) => col.forEach((id, i) => { pos[id] = { x: PAD + l * (W + CG), y: PAD + i * (H + RG) }; }));
+  const paths = [];
+  const seen = new Set();
+  edges.forEach(e => {
+    const key = e.from + '>' + e.to;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const a = pos[e.from], b = pos[e.to];
+    if (!a || !b) return;
+    const dashed = e.kind === 'uses_component' || isFolded(e.from) || isFolded(e.to);
+    const stroke = dashed ? '#8a9188' : '#2f6b4f';
+    const marker = dashed ? 'arrc' : 'arr';
+    if (b.x > a.x) {
+      const sx = a.x + W, sy = a.y + H / 2, tx = b.x, ty = b.y + H / 2;
+      const mx = (sx + tx) / 2;
+      paths.push(`<path d="M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ty}, ${tx} ${ty}" fill="none" stroke="${stroke}" stroke-width="1.5" ${dashed ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#${marker})"/>`);
+    } else {
+      const sx = a.x + W / 2, sy = a.y + H, tx = b.x + W / 2, ty = b.y + H;
+      const dip = Math.max(sy, ty) + 24;
+      paths.push(`<path d="M ${sx} ${sy} C ${sx} ${dip}, ${tx} ${dip}, ${tx} ${ty}" fill="none" stroke="${stroke}" stroke-width="1.5" ${dashed ? 'stroke-dasharray="4 3"' : ''} marker-end="url(#${marker})"/>`);
+    }
+  });
+  const svg = `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2f6b4f"/></marker>
+    <marker id="arrc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a9188"/></marker>
+  </defs>${paths.join('')}</svg>`;
+  const nodesHtml = ids.map(id => {
+    const e = entById[id], c = compById[id];
+    let cls = 'gnode', badge = '', name = id, sub = '';
+    if (e) {
+      const entryLayer = e.layer === 'ENTRY';
+      cls += entryLayer ? ' entry' : ' biz';
+      badge = `<span class="gb">${esc(entryLayer ? '入口' : e.layer)}</span>`;
+      name = esc(e.name);
+      const parts = String(e.qualifiedName || '').split('.');
+      sub = esc(parts.length > 1 ? parts.slice(-2).join('.') : (e.qualifiedName || ''));
+    } else if (c) {
+      const entryComp = c.kind === 'http_endpoint';
+      cls += entryComp ? ' entry' : ' comp';
+      badge = `<span class="gb">${esc(entryComp ? '入口' : c.kind)}</span>`;
+      name = esc(c.name);
+      const at = c.attributes || {};
+      if (c.kind === 'db') sub = esc(`${(at.tables || []).join(', ') || at.mapper || ''} · ${at.operation || ''}`.trim());
+      else sub = esc(Object.entries(at).slice(0, 2).map(([k, v]) => `${k}=${v}`).join(' '));
+    }
+    const p = pos[id];
+    return `<div class="${cls}" data-node="${esc(id)}" title="${esc(name)}" style="left:${p.x}px;top:${p.y}px;width:${W}px;height:${H}px"><div class="gn">${badge}${name}</div><div class="gs">${sub}</div></div>`;
+  }).join('');
+  return `<div class="graph-wrap"><div class="flowgraph" style="width:${width}px;height:${height}px">${svg}${nodesHtml}</div></div>`;
+}
+
+function fitGraphs(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll('.graph-wrap').forEach(wrap => {
+    const inner = wrap.querySelector('.flowgraph');
+    if (!inner) return;
+    const W = parseFloat(inner.style.width) || 1;
+    const H = parseFloat(inner.style.height) || 1;
+    const avail = wrap.clientWidth || 700;
+    const s = Math.min(1, avail / W);
+    inner.style.transform = `scale(${s})`;
+    inner.style.transformOrigin = 'top left';
+    wrap.style.height = Math.round(H * s) + 'px';
+  });
+}
+
+function toggleFlowList() {
+  S.flowListCollapsed = !S.flowListCollapsed;
+  const sp = $('#view .split');
+  if (sp) sp.classList.toggle('collapsed', !!S.flowListCollapsed);
+  $$('[data-toggle-list]').forEach(b => { b.textContent = S.flowListCollapsed ? '展开列表' : '收起列表'; });
+  fitGraphs($('#flowDetail'));
 }
 async function selectFlow(id) {
   S.flowId = id;
@@ -241,6 +377,7 @@ async function selectFlow(id) {
   try {
     S.flowDetail = await api('/flows/' + encodeURIComponent(id));
     host.innerHTML = flowDetailHtml(S.flowDetail);
+    fitGraphs(host);
   } catch (e) {
     host.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
   }
