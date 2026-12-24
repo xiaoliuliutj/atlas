@@ -1,22 +1,49 @@
 #!/usr/bin/env node
 /**
- * 星图 Atlas · Go 外部语言适配器
+ * 星图 Atlas · Go 外部语言适配器（v2）
+ *
+ * 架构：解析层（语法事实 callSites）→ 索引层（模块图/符号/类型/常量）→ 符号解析器 →
+ *       可插拔适配器分析器（路由 / 数据访问 / 消息 / 入口）→ 组件/资源/入口 + unresolved 队列。
  *
  * 协议：stdout 每行一个 JSON：{"type":"...","data":{...}}
- *   file / service / entity / edge / constant / component / resource / entry
- * 运行：项目根目录执行（env ATLAS_PROJECT 指向项目根），不需要参数。
- * 纯静态分析：tree-sitter 解析 AST + 规则抽取，不调用任何模型。
+ *   file / service / entity / edge / component / resource / entry / unresolved
+ * 纯静态分析：tree-sitter 解析 AST + 符号解析，不调用任何模型。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { parseGoSource } from './parsers/go.mjs';
+import { buildIndex } from './index.mjs';
+import { createResolver } from './resolver.mjs';
+import { loadAdapters } from './adapters/registry.mjs';
+import { analyzeRoutes } from './analyzers/routes.mjs';
+import { analyzeDataAccess } from './analyzers/dataaccess.mjs';
+import { analyzeMessaging } from './analyzers/messaging.mjs';
+import { analyzeEntries } from './analyzers/entries.mjs';
 
 const ROOT = process.env.ATLAS_PROJECT || process.cwd();
 const SKIP_DIRS = new Set(['vendor', '.git', 'node_modules', '.atlas', 'kitex_gen', 'testdata']);
 const emit = (type, data) => process.stdout.write(JSON.stringify({ type, data }) + '\n');
 const hash8 = (s) => crypto.createHash('sha1').update(s).digest('hex').slice(0, 8);
 const addTo = (map, key, val) => { if (!map.has(key)) map.set(key, []); map.get(key).push(val); };
+
+function envJson(name) {
+  try {
+    const raw = process.env[name];
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function readJsonFile(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
 
 function walk(dir, out) {
   let entries;
@@ -68,12 +95,6 @@ function kitexServiceOfDir(dir) {
   if (!after.length) return '';
   if (after[0] === 'model' || after[0] === 'base') return after[1] || '';
   return after[0];
-}
-
-function locLine(e) {
-  const i = String(e?.location || '').lastIndexOf(':');
-  const n = i > 0 ? parseInt(String(e.location).slice(i + 1), 10) : 0;
-  return Number.isFinite(n) ? n : 0;
 }
 
 // ---------- 1) 两遍解析：第一遍收集包级声明（常量/结构体字段/包级变量） ----------
@@ -149,7 +170,7 @@ for (const r of results) {
   const pkg = r.packageName || '';
   const dir = r.packageDir || '.';
   for (const e of r.entities || []) {
-    if (e.type === 'endpoint') continue; // 端点 → 走 rawTriggers 生成 http_endpoint 组件
+    if (e.type === 'endpoint') continue;
     if (!e.file_path || !e.file_path.endsWith('.go')) continue;
     const attrs = e.attrs || {};
     const id = 'go:' + e.id;
@@ -212,7 +233,7 @@ for (const r of results) {
   }
 }
 
-// ---------- 4) 导入表 / RPC 服务端入口 / TableName 映射 ----------
+// ---------- 4) 导入表 / RPC 服务端入口 ----------
 const importsByFile = new Map();
 for (const r of results) {
   const m = new Map();
@@ -239,7 +260,7 @@ for (const r of results) {
   if (!/\/controllers?\/rpc\//.test('/' + rel)) continue;
   for (const e of r.entities || []) {
     if (e.type !== 'function' || !e.attrs || e.attrs.kind !== 'method') continue;
-    if (!/^[A-Z]/.test(e.name || '')) continue; // 只取导出方法
+    if (!/^[A-Z]/.test(e.name || '')) continue;
     if (['New', 'NewHandler'].includes(e.name)) continue;
     const id = 'go:' + e.id;
     if (!byId.has(id)) continue;
@@ -251,28 +272,6 @@ for (const r of results) {
       dir: r.packageDir || '.',
       line: e.start_line || 1,
     });
-  }
-}
-
-const modelTableName = new Map();
-for (const r of results) {
-  for (const e of r.entities || []) {
-    if (e.type !== 'function' || e.attrs?.kind !== 'method' || e.name !== 'TableName') continue;
-    const recv = String(e.attrs.receiverType || '').replace(/^\*/, '');
-    if (!recv) continue;
-    let val = e.attrs.tableNameValue || '';
-    if (!val && e.attrs.tableNameRef) {
-      const ref = e.attrs.tableNameRef;
-      if (ref.obj) {
-        const am = importsByFile.get(r.relPath);
-        const d = am?.get(ref.obj);
-        if (d && globalConsts.has(d + '|' + ref.name)) val = globalConsts.get(d + '|' + ref.name);
-      } else {
-        const dcl = declsByDir.get(r.packageDir);
-        if (dcl?.consts.has(ref.name)) val = dcl.consts.get(ref.name);
-      }
-    }
-    if (val) modelTableName.set(recv, val);
   }
 }
 
@@ -297,7 +296,7 @@ function pickCandidate(ids, fromFile, opts = {}) {
   return best || ids[0];
 }
 
-// ---------- 5) 调用边 ----------
+// ---------- 5) 调用边（调用图解析保持确定性打分；入口/handler 绑定走符号解析器） ----------
 const reverseCallers = new Map(); // to → Set<from>
 const rpcClientComps = new Map();
 function ensureRpcClientComp(target, callerFile, callerLine) {
@@ -398,107 +397,51 @@ for (const r of results) {
   }
 }
 
-// ---------- 6) 通用组件 ----------
-const seenComp = new Set();
+// ---------- 6) 索引 / 符号解析 / 可插拔分析器 ----------
+const extraRoots = envJson('ATLAS_EXTRA_ROOTS') || [];
+const externalConstants = envJson('ATLAS_EXTERNAL_CONSTANTS') || {};
+const aiAnn = readJsonFile(path.join(ROOT, '.atlas/ai/annotations.json'));
+const rules = Array.isArray(aiAnn?.rules) ? aiAnn.rules : [];
+
+const index = buildIndex(ROOT, results, entities, { extraRoots, externalConstants });
+const resolver = createResolver(index);
+const adapters = await loadAdapters();
+
+const outComponents = new Map();
+const outEntries = [];
+const outResources = new Map();
+const outUnresolved = new Map();
 function addComponent(comp) {
-  if (seenComp.has(comp.id)) return;
-  seenComp.add(comp.id);
-  emit('component', comp);
+  if (!comp || !comp.id || outComponents.has(comp.id)) return;
+  outComponents.set(comp.id, comp);
+}
+function addEntry(id) {
+  if (id && !outEntries.includes(id)) outEntries.push(id);
+}
+function addResource(res) {
+  if (!res || !res.id) return;
+  const ex = outResources.get(res.id);
+  if (!ex) {
+    outResources.set(res.id, { ...res, operations: [...(res.operations || [])], evidence: [...(res.evidence || [])] });
+    return;
+  }
+  for (const op of res.operations || []) if (!ex.operations.includes(op)) ex.operations.push(op);
+  for (const ev of res.evidence || []) ex.evidence.push(ev);
+}
+function addUnresolved(u) {
+  if (!u) return;
+  const key = [u.kind, u.file, u.line, u.expression, u.componentId || ''].join('|');
+  if (!outUnresolved.has(key)) outUnresolved.set(key, u);
 }
 
 // 6.0 跨服务 RPC 调用组件（非入口；随调用边折叠进流，并定向到目标 rpc 入口）
 for (const comp of rpcClientComps.values()) addComponent(comp);
 
-function resolveTriggerHandler(t, aliasMap) {
-  if (t.targetId) {
-    const id = 'go:' + t.targetId;
-    if (byId.has(id)) return id;
-  }
-  if (!t.name) return null;
-  if (t.receiverType) {
-    const ids = methodByType.get(t.receiverType + '|' + t.name);
-    if (ids && ids.length) return pickCandidate(ids, t.file, { receiverType: t.receiverType, allowEntry: true });
-  }
-  if (t.kind === 'package' && t.obj) {
-    const dir = aliasMap.get(t.obj);
-    if (dir) {
-      const f = fnByDirName.get(dir + '|' + t.name);
-      if (f && f.length) return pickCandidate(f, t.file);
-      const md = methodByDirName.get(dir + '|' + t.name);
-      if (md && md.length) return pickCandidate(md, t.file, { preferHandler: true, allowEntry: true });
-    }
-  }
-  const cands = [...new Set([...(methodByName.get(t.name) || []), ...(fnByNameGlobal.get(t.name) || [])])];
-  if (!cands.length) return null;
-  return pickCandidate(cands, t.file, { receiverType: t.receiverType, preferHandler: true, allowEntry: true });
-}
-
-// 6.1 HTTP 路由 → http_endpoint（入口）
-for (const r of results) {
-  const aliasMap = importsByFile.get(r.relPath) || new Map();
-  for (const t of r.rawTriggers || []) {
-    if (t.schedule !== undefined) continue; // cron 单独处理
-    const m = /#([A-Z]+)\s+(.+)$/.exec(t.endpoint || '');
-    if (!m) continue;
-    const httpMethod = m[1];
-    const routePath = m[2];
-    const handlerId = resolveTriggerHandler(t, aliasMap);
-    const comp = {
-      id: 'go-http-' + hash8(service + '|' + t.endpoint),
-      kind: 'http_endpoint',
-      framework: 'go',
-      name: `${httpMethod} ${routePath}`,
-      service,
-      attributes: {
-        httpMethod,
-        path: routePath,
-        handler: t.name ? `${t.obj ? t.obj + '.' : ''}${t.name}` : '',
-        handlerEntityId: handlerId,
-        source: 'go',
-      },
-      implRefs: handlerId ? [handlerId] : [],
-      evidence: [{ file: t.file, line: t.line || 0, rule: 'go:route', detail: `${httpMethod} ${routePath}` }],
-      location: `${t.file}:${t.line || 0}`,
-      confidence: 0.85,
-    };
-    addComponent(comp);
-    emit('entry', comp.id);
-  }
-}
-
-// 6.1b cron 注册 → scheduler（入口）
-for (const r of results) {
-  const aliasMap = importsByFile.get(r.relPath) || new Map();
-  for (const t of r.rawTriggers || []) {
-    if (t.schedule === undefined) continue;
-    const handlerId = resolveTriggerHandler(t, aliasMap);
-    const comp = {
-      id: 'go-cron-' + hash8(service + '|' + t.endpoint),
-      kind: 'scheduler',
-      framework: 'go',
-      name: `cron ${t.name || 'job'} [${t.schedule}]`,
-      service,
-      attributes: {
-        schedule: t.schedule,
-        cron: t.schedule,
-        handler: t.name ? `${t.obj ? t.obj + '.' : ''}${t.name}` : '',
-        handlerEntityId: handlerId,
-        source: 'go',
-      },
-      implRefs: handlerId ? [handlerId] : [],
-      evidence: [{ file: t.file, line: t.line || 0, rule: 'go:cron', detail: `${t.name || ''} ${t.schedule}`.trim() }],
-      location: `${t.file}:${t.line || 0}`,
-      confidence: 0.6,
-    };
-    addComponent(comp);
-    emit('entry', comp.id);
-  }
-}
-
-// 6.1c RPC 服务入口（Kitex 等：controllers/rpc 下的导出方法）→ rpc 组件（入口）
+// 6.0b RPC 服务入口（Kitex 等：controllers/rpc 下的导出方法）→ rpc 组件（入口）
 for (const h of rpcHandlers) {
-  const comp = {
-    id: 'go-rpc-' + hash8(h.id),
+  const compId = 'go-rpc-' + hash8(h.id);
+  addComponent({
+    id: compId,
     kind: 'rpc',
     framework: 'go',
     name: `rpc ${h.recv ? h.recv + '.' : ''}${h.name}`,
@@ -508,174 +451,25 @@ for (const h of rpcHandlers) {
     evidence: [{ file: h.rel, line: h.line, rule: 'go:rpc', detail: `${h.recv}.${h.name}` }],
     location: `${h.rel}:${h.line}`,
     confidence: 0.7,
-  };
-  addComponent(comp);
-  emit('entry', comp.id);
-}
-
-// 6.2 GORM / SQL 表读写 → db 组件 + table 资源
-function resolveTableRef(res) {
-  const ref = res.ref || {};
-  if (ref.type === 'literal' && ref.pattern) return ref.pattern;
-  if (ref.model) return modelTableName.get(ref.model) || ref.model;
-  if (ref.type === 'const' && ref.name) {
-    const am = importsByFile.get(res.file);
-    const dir = ref.obj ? am?.get(ref.obj) : path.posix.dirname(res.file);
-    if (dir && globalConsts.has(dir + '|' + ref.name)) return globalConsts.get(dir + '|' + ref.name);
-    return ref.name;
-  }
-  if (ref.pattern) return ref.pattern;
-  if (ref.name) return ref.name;
-  if (ref.table) return ref.table;
-  return '';
-}
-
-const dbByKey = new Map();
-const tableOps = new Map();
-for (const r of results) {
-  for (const res of r.rawResources || []) {
-    if (res.kind !== 'table') continue;
-    const srcId = 'go:' + res.src;
-    if (!byId.has(srcId)) continue;
-    const table = resolveTableRef(res);
-    if (!table) continue;
-    const op = /write|insert|update|delete|create|save/i.test(res.relation || '') ? 'write' : 'read';
-    const key = srcId + '|' + table;
-    let rec = dbByKey.get(key);
-    if (!rec) {
-      rec = { srcId, table, ops: new Set(), file: res.file, line: res.line || 0, sqlSource: res.attrs?.source || 'gorm' };
-      dbByKey.set(key, rec);
-    }
-    rec.ops.add(op);
-    if (!tableOps.has(table)) tableOps.set(table, new Set());
-    tableOps.get(table).add(op);
-  }
-}
-for (const rec of dbByKey.values()) {
-  const ent = byId.get(rec.srcId);
-  const ops = [...rec.ops];
-  addComponent({
-    id: 'go-db-' + hash8(rec.srcId + '|' + rec.table),
-    kind: 'db',
-    framework: 'go',
-    name: `${ent ? ent.name : '?'} · ${rec.table}`,
-    service,
-    attributes: { tables: [rec.table], operation: ops.includes('write') ? 'write' : 'read', sqlSource: rec.sqlSource },
-    implRefs: [rec.srcId],
-    evidence: [{ file: rec.file, line: rec.line, rule: 'go:db', detail: `${rec.table} ${ops.join('/')}` }],
-    location: `${rec.file}:${rec.line}`,
-    confidence: 0.6,
   });
-}
-for (const [table, ops] of tableOps.entries()) {
-  emit('resource', { id: 'table:' + table, kind: 'table', name: table, service, operations: [...ops], evidence: [] });
+  addEntry(compId);
 }
 
-// 6.3 Kafka topic → mq 组件（produce 折叠 / consume 入口）+ topic 资源
-function resolveTopicRef(res) {
-  const ref = res.ref || {};
-  if (ref.pattern && ref.pattern !== '*') return ref.pattern;
-  const refs = Array.isArray(ref.refs) ? ref.refs : [];
-  if (refs.length) {
-    const r0 = refs[refs.length - 1];
-    if (r0.obj) {
-      const am = importsByFile.get(res.file);
-      const d = am?.get(r0.obj);
-      if (d && globalConsts.has(d + '|' + r0.name)) return globalConsts.get(d + '|' + r0.name);
-    }
-    return r0.name || '';
-  }
-  if (ref.ref?.name) return ref.ref.name;
-  return '';
-}
+const analyzerCtx = {
+  results, index, resolver, adapters, service, hash8, rules,
+  entityById: index.entityById,
+  reverseCallers,
+  addComponent, addEntry, addResource, addUnresolved,
+};
 
-function resolveConsumeHandler(attrs, srcId, aliasMap, file) {
-  if (attrs?.handlerTargetId) {
-    const id = 'go:' + attrs.handlerTargetId;
-    if (byId.has(id)) return id;
-  }
-  if (attrs?.handlerReceiverType) {
-    for (const meth of ['ConsumeClaim', 'Consume', 'ConsumeMessage', 'ConsumeTopic', 'HandleMessage', 'OnMessage']) {
-      const ids = methodByType.get(attrs.handlerReceiverType + '|' + meth);
-      if (ids && ids.length) return ids[0];
-    }
-  }
-  if (attrs?.handlerRef) {
-    const ref = attrs.handlerRef;
-    if (ref.receiverType) {
-      const ids = methodByType.get(ref.receiverType + '|' + ref.name);
-      if (ids && ids.length) return ids[0];
-    }
-    const cands = [...new Set([...(methodByName.get(ref.name) || []), ...(fnByNameGlobal.get(ref.name) || [])])];
-    if (cands.length) {
-      const picked = pickCandidate(cands, file || '', { receiverType: ref.receiverType || '', preferHandler: true, allowEntry: true });
-      if (picked && picked !== srcId) return picked;
-    }
-  }
-  return srcId;
-}
+analyzeRoutes(analyzerCtx);
+analyzeDataAccess(analyzerCtx);
+analyzeMessaging(analyzerCtx);
+analyzeEntries(analyzerCtx);
 
-const mqSeen = new Set();
-const topicOps = new Map();
-for (const r of results) {
-  const aliasMap = importsByFile.get(r.relPath) || new Map();
-  for (const res of r.rawResources || []) {
-    if (res.kind !== 'topic') continue;
-    const srcId = 'go:' + res.src;
-    if (!byId.has(srcId)) continue;
-    const topic = resolveTopicRef(res);
-    if (!topic) continue;
-    const rel = res.relation || '';
-    if (rel === 'creates') continue;
-    const key = srcId + '|' + topic + '|' + rel;
-    if (mqSeen.has(key)) continue;
-    mqSeen.add(key);
-    if (!topicOps.has(topic)) topicOps.set(topic, new Set());
-    topicOps.get(topic).add(rel === 'produces' ? 'produce' : 'consume');
-    const evidence = { file: res.file, line: res.line || 0, rule: 'go:mq', detail: `${rel === 'produces' ? 'produce' : 'consume'} ${topic}` };
-    if (rel === 'produces') {
-      addComponent({
-        id: 'go-mq-' + hash8(key),
-        kind: 'mq',
-        framework: 'go',
-        name: `produce ${topic}`,
-        service,
-        attributes: { topic, direction: 'produce', mq: 'kafka' },
-        implRefs: [srcId],
-        evidence: [evidence],
-        location: `${res.file}:${res.line || 0}`,
-        confidence: 0.6,
-      });
-    } else if (rel === 'consumes') {
-      let handlerId = resolveConsumeHandler(res.attrs || {}, srcId, aliasMap, res.file);
-      if (handlerId === srcId) {
-        // 包装器模式：infra 薄封装只返回消息 channel，真正处理消息的是唯一业务调用方（如 domain/service 里的消费循环）
-        const srcEnt = byId.get(srcId);
-        const callers = [...(reverseCallers.get(srcId) || [])];
-        if (srcEnt && ['INFRASTRUCTURE', 'SUPPORT', 'UNCLASSIFIED'].includes(srcEnt.layer) && callers.length === 1) {
-          const callerEnt = byId.get(callers[0]);
-          if (callerEnt && (callerEnt.layer === 'APPLICATION' || callerEnt.layer === 'DOMAIN')) handlerId = callers[0];
-        }
-      }
-      const comp = {
-        id: 'go-mq-' + hash8(key),
-        kind: 'mq',
-        framework: 'go',
-        name: `consume ${topic}`,
-        service,
-        attributes: { topic, direction: 'consume', mq: 'kafka', handlerEntityId: handlerId },
-        implRefs: [handlerId],
-        evidence: [evidence],
-        location: `${res.file}:${res.line || 0}`,
-        confidence: 0.6,
-      };
-      addComponent(comp);
-      emit('entry', comp.id);
-    }
-  }
-}
-for (const [topic, ops] of topicOps.entries()) {
-  emit('resource', { id: 'topic:' + topic, kind: 'topic', name: topic, service, operations: [...ops], evidence: [] });
-}
+for (const comp of outComponents.values()) emit('component', comp);
+for (const id of outEntries) emit('entry', id);
+for (const res of outResources.values()) emit('resource', res);
+for (const u of outUnresolved.values()) emit('unresolved', u);
 
-console.error(`[atlas-go] files=${results.length} entities=${entities.length}`);
+console.error(`[atlas-go] files=${results.length} entities=${entities.length} components=${outComponents.size} entries=${outEntries.length} unresolved=${outUnresolved.size}`);

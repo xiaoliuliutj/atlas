@@ -60,6 +60,7 @@ public class ScanRunner {
         public int commits;
         public int cards;
         public int aiAnnotations;
+        public int unresolved;
         public List<LanguageStat> languages = new ArrayList<>();
         public Map<String, Integer> componentsByKind = new LinkedHashMap<>();
         public Map<String, Integer> flowsByDomain = new LinkedHashMap<>();
@@ -126,7 +127,7 @@ public class ScanRunner {
             facts.services.addAll(part.services);
             facts.constants.putAll(part.constants);
         }
-        FrameworkResult extFw = runExternalAdapters(root, config, facts);
+        FrameworkResult extFw = runExternalAdapters(root, config, overrides, facts);
         resolveAnnotationConstants(facts);
 
         // 1.5) 语言适配器自带的分层/流程角色规则（语言专属逻辑在适配层，核心层不感知）
@@ -168,7 +169,11 @@ public class ScanRunner {
             mergeResources(fw.resources, aiFw.resources);
             fw.entryComponentIds.addAll(aiFw.entryComponentIds);
             fw.extraEdges.addAll(aiFw.extraEdges);
+            // AI 补丁：修正已有组件属性 / 绑定 / 提升为入口
+            fw.entryComponentIds.addAll(AiAnnotationApplier.applyComponentPatches(fw.components, aiAnn));
         }
+        // 人工 override：组件属性修正 + handler 绑定（优先级最高）
+        applyOverridePatches(fw, overrides);
         // dedupe entry ids
         fw.entryComponentIds = new ArrayList<>(new LinkedHashSet<>(fw.entryComponentIds));
 
@@ -209,8 +214,11 @@ public class ScanRunner {
         graph.stats.put("componentsByKind", compKinds);
         graph.stats.put("flowsByDomainSize", flowDomains.size());
         graph.stats.put("languages", activeLanguages.stream().map(LanguageAdapter::id).toList());
+        List<Map<String, Object>> unresolved = extFw.unresolved == null ? List.of() : extFw.unresolved;
+        graph.stats.put("unresolved", unresolved.size());
 
         store.writeAll(graph, flows, facts);
+        store.writeUnresolved(unresolved);
 
         // 7) 实现级变更（Git 历史）+ 文件卡草稿
         List<CommitInfo> commits = new GitChangeExtractor().collect(root);
@@ -231,6 +239,7 @@ public class ScanRunner {
         s.commits = commits.size();
         s.cards = cardsWritten;
         s.aiAnnotations = AiAnnotationApplier.hintCount(aiAnn);
+        s.unresolved = unresolved.size();
         s.languages = langs;
         s.componentsByKind = compKinds;
         s.flowsByDomain = flowDomains;
@@ -243,10 +252,21 @@ public class ScanRunner {
      * stdout 每行一个 JSON：{"type":"entity|edge|call|file|service|constant|component|resource|entry","data":{...}}。
      * component / resource / entry 为 v0.1 扩展：外部适配器可直接产出通用组件、资源与入口。
      */
-    private FrameworkResult runExternalAdapters(Path root, AtlasConfig config, FactBatch facts) {
+    private FrameworkResult runExternalAdapters(Path root, AtlasConfig config, Overrides overrides, FactBatch facts) {
         FrameworkResult ext = new FrameworkResult();
         if (config.adapters == null || config.adapters.external == null) return ext;
         com.fasterxml.jackson.databind.ObjectMapper om = AtlasStore.jsonCompact();
+        String extraRootsJson = null;
+        String externalConstantsJson = null;
+        try {
+            if (config.go != null && config.go.extraRoots != null && !config.go.extraRoots.isEmpty()) {
+                extraRootsJson = om.writeValueAsString(config.go.extraRoots);
+            }
+            if (overrides != null && overrides.constants != null && !overrides.constants.isEmpty()) {
+                externalConstantsJson = om.writeValueAsString(overrides.constants);
+            }
+        } catch (Exception ignored) {
+        }
         for (String cmd : config.adapters.external) {
             if (cmd == null || cmd.isBlank()) continue;
             try {
@@ -254,6 +274,8 @@ public class ScanRunner {
                 ProcessBuilder pb = new ProcessBuilder(parts);
                 pb.directory(root.toFile());
                 pb.environment().put("ATLAS_PROJECT", root.toString());
+                if (extraRootsJson != null) pb.environment().put("ATLAS_EXTRA_ROOTS", extraRootsJson);
+                if (externalConstantsJson != null) pb.environment().put("ATLAS_EXTERNAL_CONSTANTS", externalConstantsJson);
                 pb.redirectError(ProcessBuilder.Redirect.INHERIT);
                 Process p = pb.start();
                 try (java.io.BufferedReader br = new java.io.BufferedReader(
@@ -282,6 +304,7 @@ public class ScanRunner {
                             case "component" -> ext.components.add(om.treeToValue(data, Component.class));
                             case "resource" -> ext.resources.add(om.treeToValue(data, Resource.class));
                             case "entry" -> ext.entryComponentIds.add(data.asText());
+                            case "unresolved" -> ext.unresolved.add(om.convertValue(data, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {}));
                             default -> {
                             }
                         }
@@ -340,6 +363,31 @@ public class ScanRunner {
         }
         out.sort((a, b) -> Integer.compare(b.files, a.files));
         return out;
+    }
+
+    private void applyOverridePatches(FrameworkResult fw, Overrides ov) {
+        if (ov == null) return;
+        Map<String, Component> byId = new HashMap<>();
+        for (Component c : fw.components) if (c != null && c.id != null) byId.put(c.id, c);
+        if (ov.components != null) {
+            for (Map.Entry<String, Map<String, Object>> e : ov.components.entrySet()) {
+                Component c = byId.get(e.getKey());
+                if (c == null || e.getValue() == null) continue;
+                if (c.attributes == null) c.attributes = new LinkedHashMap<>();
+                c.attributes.putAll(e.getValue());
+            }
+        }
+        if (ov.bindings != null) {
+            for (Map.Entry<String, String> e : ov.bindings.entrySet()) {
+                Component c = byId.get(e.getKey());
+                if (c == null || e.getValue() == null || e.getValue().isBlank()) continue;
+                if (c.attributes == null) c.attributes = new LinkedHashMap<>();
+                c.attributes.put("handlerEntityId", e.getValue());
+                if (c.implRefs == null) c.implRefs = new ArrayList<>();
+                if (!c.implRefs.contains(e.getValue())) c.implRefs.add(e.getValue());
+                fw.entryComponentIds.add(c.id);
+            }
+        }
     }
 
     private void mergeComponents(List<Component> dst, List<Component> src) {

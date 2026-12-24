@@ -126,6 +126,7 @@ public class AtlasCli implements Runnable {
                 System.out.println("  服务: " + s.services + " | 实体: " + s.entities + "（方法 " + s.methods + "）| 边: " + s.edges);
                 System.out.println("  组件: " + s.components + " " + s.componentsByKind);
                 System.out.println("  业务流: " + s.flows + " | 资源: " + s.resources);
+                if (s.unresolved > 0) System.out.println("  未解决项: " + s.unresolved + "（见 .atlas/facts/unresolved.jsonl，可用 overrides / AI patches 处理）");
                 if (s.aiAnnotations > 0) System.out.println("  AI 语义标注: " + s.aiAnnotations + " 条（来自 .atlas/ai/annotations.json）");
                 System.out.println("  输出: " + root.resolve(".atlas").resolve("model") + "/graph.json, flows.json");
             } catch (Exception e) {
@@ -166,7 +167,9 @@ public class AtlasCli implements Runnable {
                         + " | 实体提示 " + (a.entities == null ? 0 : a.entities.size())
                         + " | 组件 " + (a.components == null ? 0 : a.components.size())
                         + " | 资源 " + (a.resources == null ? 0 : a.resources.size())
-                        + " | 入口 " + (a.entries == null ? 0 : a.entries.size()));
+                        + " | 入口 " + (a.entries == null ? 0 : a.entries.size())
+                        + " | 补丁 " + (a.patches == null ? 0 : a.patches.size())
+                        + " | 规则 " + (a.rules == null ? 0 : a.rules.size()));
                 if (r.warnings != null && !r.warnings.isEmpty()) {
                     System.out.println("  校验告警 " + r.warnings.size() + " 条：");
                     for (String w : r.warnings) System.out.println("   - " + w);

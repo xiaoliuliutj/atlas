@@ -119,6 +119,12 @@ public class AtlasStore {
         JSON.writeValue(atlasDir.resolve("model/index.json").toFile(), index);
     }
 
+    /** 写入未解决项队列（外部适配器 unresolved 行）；传 null 或空列表时写空文件 */
+    public void writeUnresolved(List<Map<String, Object>> items) throws IOException {
+        Files.createDirectories(atlasDir.resolve("facts"));
+        writeJsonl(atlasDir.resolve("facts/unresolved.jsonl"), items == null ? List.of() : items);
+    }
+
     private void writeJsonl(Path p, List<?> items) throws IOException {
         StringBuilder sb = new StringBuilder();
         if (items != null) {

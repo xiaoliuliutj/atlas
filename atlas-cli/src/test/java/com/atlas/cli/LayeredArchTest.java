@@ -244,6 +244,50 @@ class LayeredArchTest {
         assertTrue(flowsJson.contains("messy-mq-emit"));
     }
 
+    @Test
+    void aiPatchesModifyExistingComponentsAndPromoteEntry() {
+        Component ep = new Component();
+        ep.id = "go-http-1";
+        ep.kind = "http_endpoint";
+        ep.name = "GET ⟨prefix.API⟩/orders";
+        ep.location = "router/router.go:10";
+        ep.attributes.put("path", "⟨prefix.API⟩/orders");
+        ep.attributes.put("handlerEntityId", null);
+        java.util.List<Component> comps = new java.util.ArrayList<>(List.of(ep));
+
+        AiAnnotations ann = new AiAnnotations();
+        AiAnnotations.ComponentPatch patch = new AiAnnotations.ComponentPatch();
+        patch.target = "go-http-1";
+        patch.attributes.put("path", "/api/v1/orders");
+        patch.attributes.put("pathResolved", true);
+        patch.implRefs.add("go:func:router/router.go#listOrders");
+        patch.attributes.put("handlerEntityId", "go:func:router/router.go#listOrders");
+        patch.entry = true;
+        patch.reason = "外部 module 常量前缀 API=/api/v1";
+        ann.patches.add(patch);
+        AiAnnotations.Rule rule = new AiAnnotations.Rule();
+        rule.kind = "subscriptionRegistrar";
+        rule.symbol = "Broker.Register";
+        ann.rules.add(rule);
+        assertEquals(2, AiAnnotationApplier.hintCount(ann));
+
+        List<String> entryIds = AiAnnotationApplier.applyComponentPatches(comps, ann);
+        assertEquals(List.of("go-http-1"), entryIds);
+        assertEquals("/api/v1/orders", ep.attributes.get("path"));
+        assertEquals("go:func:router/router.go#listOrders", ep.attributes.get("handlerEntityId"));
+        assertTrue(ep.implRefs.contains("go:func:router/router.go#listOrders"));
+        assertTrue(ep.evidence.stream().anyMatch(ev -> "ai:patch".equals(ev.rule)));
+
+        // 不存在的目标只告警，不修改
+        AiAnnotations.ComponentPatch missing = new AiAnnotations.ComponentPatch();
+        missing.target = "no-such-comp";
+        ann.patches.add(missing);
+        AiAnnotator validator = new AiAnnotator();
+        GraphModel g = new GraphModel();
+        List<String> warnings = validator.validate(ann, g);
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("no-such-comp")), "missing patch target warned: " + warnings);
+    }
+
     private static void copyDir(Path src, Path dst) throws Exception {
         try (Stream<Path> walk = Files.walk(src)) {
             for (Path p : walk.toList()) {

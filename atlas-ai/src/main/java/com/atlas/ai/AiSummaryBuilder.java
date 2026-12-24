@@ -17,6 +17,10 @@ import java.util.Map;
 public class AiSummaryBuilder {
 
     public static Map<String, Object> build(GraphModel graph) {
+        return build(graph, List.of());
+    }
+
+    public static Map<String, Object> build(GraphModel graph, List<Map<String, Object>> unresolved) {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("project", graph.project);
         root.put("languages", graph.languages == null ? List.of() : graph.languages);
@@ -75,6 +79,9 @@ public class AiSummaryBuilder {
                 comps.add(m);
             }
             root.put("existingComponents", comps);
+        }
+        if (unresolved != null && !unresolved.isEmpty()) {
+            root.put("unresolved", unresolved);
         }
         return root;
     }

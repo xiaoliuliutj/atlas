@@ -33,13 +33,17 @@ public class OpenAiAnnotationProvider implements AnnotationProvider {
             "  \"entities\": [{\"id\":\"已有实体 id\",\"layer\":\"...\",\"role\":\"...\",\"flowRole\":\"...\",\"confidence\":0.0-1.0,\"reason\":\"...\"}],",
             "  \"components\": [{\"id\":\"唯一 id\",\"kind\":\"http_endpoint|rpc|db|mq|scheduler\",\"name\":\"...\",\"service\":\"...\",\"attributes\":{...},\"implRefs\":[\"已有实体 id\"],\"evidence\":[{\"file\":\"...\",\"line\":0,\"rule\":\"ai:...\",\"detail\":\"...\"}],\"location\":\"file:line\",\"confidence\":0.0-1.0}],",
             "  \"resources\": [{\"id\":\"table:xxx 或 topic:xxx\",\"kind\":\"table|topic\",\"name\":\"xxx\",\"operations\":[\"read|write|produce|consume\"],\"evidence\":[]}],",
-            "  \"entries\": [\"需要作为入口的 component id\"]",
+            "  \"entries\": [\"需要作为入口的 component id\"],",
+            "  \"patches\": [{\"target\":\"已有 component id\",\"attributes\":{\"path\":\"...\",\"handlerEntityId\":\"...\"},\"implRefs\":[\"实体 id\"],\"entry\":false,\"reason\":\"...\"}],",
+            "  \"rules\": [{\"kind\":\"subscriptionRegistrar\",\"symbol\":\"Type.Method 或 importPath.field 或实体 id\",\"config\":{},\"reason\":\"...\"}]",
             "}",
             "规则：",
             "1) 只给确实有把握的标注；不确定就省略，不要编造不存在的实体 id。",
-            "2) 非规范命名/自研框架/封装（如自定义 MQ、ORM、定时任务注册）请在 components/resources/entries 里显式标出，implRefs 指向实际处理函数实体 id。",
-            "3) layer 必须是枚举值；flowRole=callable 表示可调用体（函数/方法），trivial 表示可调用但不进业务流（getter/setter 等）。",
-            "4) 每条都要给 reason / evidence。");
+            "2) 非规范命名/自研框架/封装（如自定义 MQ、ORM、定时任务注册）请在 components/resources/entries 里显式标出，implRefs 指向实际处理函数实体 id；",
+            "   能识别出自定义订阅注册函数时用 rules[subscriptionRegistrar] 标注该符号（无需逐个枚举调用点）；修正已有组件属性（如未解析的路由前缀/绑定）用 patches。",
+            "3) 输入里的 unresolved 是确定性解析不出来的项（未解析前缀、歧义绑定、候选注册调用等），优先基于证据处理，看不到的字符串不要猜。",
+            "4) layer 必须是枚举值；flowRole=callable 表示可调用体（函数/方法），trivial 表示可调用但不进业务流（getter/setter 等）。",
+            "5) 每条都要给 reason / evidence。");
 
     @Override
     public String id() {

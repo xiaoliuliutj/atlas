@@ -13,6 +13,7 @@ public class AtlasConfig {
     public Scan scan = new Scan();
     public Server server = new Server();
     public Ai ai = new Ai();
+    public Go go = new Go();
 
     public static class Project {
         public String name = "";
@@ -42,6 +43,11 @@ public class AtlasConfig {
         public String baseUrl = "";
         public String model = "";
         public String apiKeyEnv = "ATLAS_AI_API_KEY";
+    }
+
+    public static class Go {
+        /** 额外源码根（go.work / replace 之外的本地模块目录，用于解析跨项目常量/前缀） */
+        public List<String> extraRoots = new ArrayList<>();
     }
 
     public static AtlasConfig defaults() {

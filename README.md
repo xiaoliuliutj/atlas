@@ -35,10 +35,11 @@ atlas annotate                   # AI 语义层：生成 .atlas/ai/annotations.j
 
 - **契约层**只认通用字段：实体带 `kind` + `layer` + `flowRole`（`callable` 可调用体参与业务流 / `type` / `value` / `trivial`）；核心层不出现 java/go/spring/gorm 等语言概念
 - **代码适配层**：`LanguageAdapter.classify` 由各语言自己实现默认分层/流程角色（Java 的注解/包名规则在 `atlas-lang-java/JavaLayerProfile`，Go 的目录约定规则在 `atlas-adapters/go`），核心只做兜底与 overrides
-- **AI 语义层** `atlas-ai`：读语言无关的「包级摘要」，输出契约风格的 `AiAnnotations`（包/实体 layer、flowRole、额外组件/资源/入口，带 reason/置信度），写 `.atlas/ai/annotations.json`；`scan` 自动应用。合并优先级：**人工 overrides > AI 标注 > 适配器默认 > UNCLASSIFIED**
+- **AI 语义层** `atlas-ai`：读语言无关的「包级摘要」（含 `unresolved` 未解决项队列），输出契约风格的 `AiAnnotations`（包/实体 layer、flowRole、额外组件/资源/入口、组件补丁 `patches`、符号级规则 `rules`，带 reason/置信度），写 `.atlas/ai/annotations.json`；`scan` 自动应用。合并优先级：**人工 overrides > AI 标注 > 适配器默认 > UNCLASSIFIED**
   - `atlas annotate --provider openai`：OpenAI 兼容 Chat Completions（`config.yaml` 的 `ai.baseUrl/model/apiKeyEnv`，密钥只从环境变量读）
   - `atlas annotate --provider file:<path>`：离线/已审核标注（demo 与测试用）
-  - schema 轻量校验（层枚举、实体引用、组件/入口引用），校验告警打印但不硬失败
+  - `patches` 可修正已有组件属性/绑定并提升为入口；`rules`（如 `subscriptionRegistrar`）供语言适配器消费
+  - schema 轻量校验（层枚举、实体引用、组件/入口引用、patch/rule 字段），校验告警打印但不硬失败
 
 无 jar 时可用 `bin/atlas` / `bin/atlas.cmd`（自动指向 `atlas-cli/target/atlas.jar`，并强制 UTF-8 输出）。
 
@@ -65,7 +66,7 @@ atlas scan     # 扫描并生成业务流
 atlas serve    # 看板 http://127.0.0.1:47890/
 ```
 
-Go 适配产出：实体（function / method / struct / interface，按目录约定分层）、调用边（同包 / import 包 / receiver 方法 / 闭包回调）、组件 `http_endpoint`（Hertz / gin / echo / chi / net-http 路由）、`rpc`（Kitex 服务端入口 + 客户端调用定向到目标服务）、`scheduler`（robfig/cron、gocron 注册）、`db`（GORM 表读写，支持 TableName 映射与链式变量）、`mq`（Kafka produce/consume，常量 topic 解析与回调入口），资源 `table` / `topic`。详见 `atlas-adapters/go/README.md`。
+Go 适配器（v2）采用「语法事实 → 索引 → 符号解析 → 可插拔适配器」架构：handler/cron/consumer 绑定按作用域 + import + 类型解析（不唯一进 `unresolved`，不按名字瞎猜）；ORM/路由/MQ/调度框架都是 `adapters/<类别>/*.mjs` 插件（内置 GORM、xorm、gin/hertz、echo、net-http 通用路由、kafka-go/sarama/本地封装、自研订阅注册、robfig/cron、gocron、调度注册封装）；路由前缀支持同包跨文件分组、`go.work`/`replace`/`extraRoots` 外部模块常量，未解析前缀以占位保留；解析不了的项写入 `.atlas/facts/unresolved.jsonl` 并进入 AI 摘要。产出组件 `http_endpoint` / `rpc` / `db` / `mq` / `scheduler`，资源 `table` / `topic`。支持 `.atlas/overrides.yaml` 的 `constants` / `bindings` / `components` 以及 AI `patches` / `rules`。详见 `atlas-adapters/go/README.md`。
 
 ### 接到 AI 客户端（MCP）
 
@@ -232,16 +233,17 @@ hide: []
 - **外部子进程适配器夹具**：`atlas-demo/sample-external`（Node 脚本解析 Python）
   - python 文件 parsed 1 / unparsed 0，产出 function 实体
 - **Go 测试项目**：DomTok（255 个 `.go` 文件，Hertz + Kitex + GORM + Kafka）
-  - 实体 4,696（方法 3,155）｜调用边 7,295｜业务流 119（http 52、rpc 62、mq 5）
-  - 组件 257：http_endpoint 52、rpc 121（服务端入口 62 + 跨服务调用 59）、db 75、mq 9
+  - 实体 4,696（方法 3,155）｜调用边 7,297｜业务流 119（http 52、rpc 62、mq 5）｜未解决项 1
+  - 组件 266：http_endpoint 52、rpc 121（服务端入口 62 + 跨服务调用 59）、db 84（`Table(x.TableName())` 等写法补齐）、mq 9
 - **AI 语义层夹具**：`atlas-demo/sample-messy-go`（5 个 Go 文件，非标准目录/命名：web/core/store/hub/beat，自定义 Mux、自定义 DAO、自定义消息总线、time.Ticker 定时）
   - 无 AI 标注：仅 1 个 http_endpoint、1 条流（只有入口 ListOrders）、0 db/mq/scheduler
   - 合并 `.atlas/ai/annotations.json`（13 条标注：5 包 + 2 实体 + 3 组件 + 2 资源 + 1 入口）后：2 条流（`GET /orders`: ListOrders → Process，折叠 db+mq；`定时巡检 Sweep`: Sweep，折叠 db）、4 个组件
   - `atlas annotate --provider file:.atlas/ai/annotations.json` 走通标注写出 + schema 校验
+- **Go 适配器 v2 夹具**（`GoAdapterV2Test`）：跨项目 `replace` 路由前缀、未解析前缀占位 + unresolved、跨文件分组变量、xorm（Table/Get、Session.Insert、Table(&Model{}).Find、原生 SQL）、自研订阅注册规则（AI rules）、cron `AddJob(变量)` / 同包同名函数绑定
 - **异构真实项目**：`gin-vue-admin`（389 个 `.go`，gin + GORM + cron，`enter.go` 包级变量注入、相对路径分组路由、链式 `.Use()` 中间件）
-  - 实体 1,794｜边 3,026｜业务流 202｜组件 521：http_endpoint 259（handler 全部绑定）、scheduler 5、db 257｜资源 50
+  - 实体 1,794｜边 3,160｜业务流 204｜组件 482：http_endpoint 260、db 221、scheduler 1（真实定时任务入口）｜资源 44｜未解决项 3（运行时配置前缀占用位、外部 handler）
 - **Java 回归**：`mall`（524 个 Java 文件）扫描结果与重构前一致：实体 4,770｜边 6,832｜流 247｜组件 1,163
-- **测试**：`mvn test` 通过（`SpiDiscoveryTest`、`SampleMixedTest`、`LegacyFeaturesTest`、`LayeredArchTest`）
+- **测试**：`mvn test` 通过（`SpiDiscoveryTest`、`SampleMixedTest`、`LegacyFeaturesTest`、`LayeredArchTest`、`GoAdapterV2Test`）
 - 已验证：CLI（init/scan/flows list/flows show/node）、HTTP 9 接口 + 静态页 + `/rescan`、MCP stdio（initialize/tools/list/tools/call，6 个工具）
 
 ## 留待 AI 接入时定稿
