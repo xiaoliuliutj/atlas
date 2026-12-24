@@ -67,14 +67,14 @@ export function analyzeRoutes(ctx) {
     return groupMaps.get(fnScope)?.get(name) || groupMaps.get(pkgKey(dirOfFile(site.file)))?.get(name) || null
   }
 
-  function receiverMatches(adapter, recv) {
+  function receiverMatches(adapter, recv, site) {
     if (!recv) return false
     if (recv.constructorCallee && adapter.constructorType) {
       const ct = adapter.constructorType(recv.constructorCallee)
       if (ct) return true
     }
     try {
-      return !!(adapter.matches && adapter.matches(recv))
+      return !!(adapter.matches && adapter.matches(recv, site))
     } catch {
       return false
     }
@@ -83,7 +83,7 @@ export function analyzeRoutes(ctx) {
   function adapterForSite(site) {
     const recv = resolver.receiverTypeOf(site, site.file)
     for (const a of frameworkAdapters) {
-      if (receiverMatches(a, recv)) return { adapter: a, recv, framework: true }
+      if (receiverMatches(a, recv, site)) return { adapter: a, recv, framework: true }
     }
     return { adapter: generic, recv, framework: false }
   }
@@ -240,7 +240,7 @@ export function analyzeRoutes(ctx) {
     for (const a of candidates) {
       if (!a.routeStep) continue
       // 非 fallback 适配器要求接收者匹配（或分组变量）
-      if (!a.fallback && !receiverMatches(a, recv) && !groupHit) continue
+      if (!a.fallback && !receiverMatches(a, recv, site) && !groupHit) continue
       const r = a.routeStep(step, hctx)
       if (r && r.pathArg) {
         route = r
@@ -259,7 +259,7 @@ export function analyzeRoutes(ctx) {
     const method = route.method || 'ANY'
 
     const handlerArg = route.handlerArg
-    const handlerRes = handlerArg ? resolver.resolveCallable(handlerArg, { file, dir }) : { status: 'unresolved', reason: 'no handler arg' }
+    const handlerRes = handlerArg ? resolver.resolveCallable(handlerArg, { file, dir, siteKey: `${file}:${site.line}` }) : { status: 'unresolved', reason: 'no handler arg' }
     const handlerDisplay = handlerArg
       ? (handlerArg.kind === 'func_literal' ? 'func literal' : (handlerArg.text || ''))
       : ''
@@ -272,7 +272,7 @@ export function analyzeRoutes(ctx) {
     if (mountHits?.length) {
       for (const m of mountHits) {
         if (m.parts) {
-          coverage?.bump('mounts', m.conv.id)
+          coverage?.bump('mounts', m.conv.id, `${file}:${site.line}`)
           variants.push({ parts: concatPathParts(m.parts, localParts), mount: m })
         } else {
           variants.push({ parts: localParts, mount: m, mountUnresolved: true })

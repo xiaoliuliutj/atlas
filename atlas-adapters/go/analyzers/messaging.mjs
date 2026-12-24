@@ -274,7 +274,7 @@ export function analyzeMessaging(ctx) {
     const file = site.file
     const scope = scopeOf(site)
     const recv = resolver.receiverTypeOf(site, file)
-    let adapter = clientAdapters.find((a) => a.matches && a.matches(recv))
+    let adapter = clientAdapters.find((a) => a.matches && a.matches(recv, site))
     let isFacade = false
     if (!adapter) {
       const fa = facadeAdapterFor(recv)

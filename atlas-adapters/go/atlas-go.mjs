@@ -22,6 +22,7 @@ import { analyzeMessaging } from './analyzers/messaging.mjs';
 import { analyzeEntries } from './analyzers/entries.mjs';
 import { CONVENTIONS_FILE, createCoverage, layerPrior, loadConventions, symbolRuleFor } from './conventions.mjs';
 import { consumerMatchers, dataAccessAdapters, facadesOf, producerAdapters, schedulerAdapters, wrappersOf } from './adapters/conventions.mjs';
+import { createDeltaRunner, loadDeltaScripts } from './deltas.mjs';
 
 const ROOT = process.env.ATLAS_PROJECT || process.cwd();
 const SKIP_DIRS = new Set(['vendor', '.git', 'node_modules', '.atlas', 'kitex_gen', 'testdata']);
@@ -422,7 +423,19 @@ const aiAnn = readJsonFile(path.join(ROOT, '.atlas/ai/annotations.json'));
 const rules = Array.isArray(aiAnn?.rules) ? aiAnn.rules : [];
 
 const index = buildIndex(ROOT, results, entities, { extraRoots, externalConstants });
-const resolver = createResolver(index, { wrappers: wrappersOf(conventions), facades: facadesOf(conventions), coverage });
+// 项目差异脚本：约定表达不了的转换（只做归一化），在只读沙箱里执行
+const deltaLoad = loadDeltaScripts(ROOT);
+for (const w of deltaLoad.warnings) console.error(`[atlas-go] 差异脚本告警: ${w}`);
+const scriptErrors = new Map();
+const deltas = createDeltaRunner(deltaLoad.scripts, {
+  coverage,
+  onError: (script, hook, e) => {
+    const key = `${script.id}|${hook}`
+    if (!scriptErrors.has(key)) scriptErrors.set(key, { script, hook, message: e?.message || String(e) })
+  },
+});
+
+const resolver = createResolver(index, { wrappers: wrappersOf(conventions), facades: facadesOf(conventions), coverage, deltas });
 const adapters = await loadAdapters();
 // 约定生成的适配器与插件适配器走同一条路：约定优先，同 id 时约定覆盖内置插件
 const withConventions = (plugins, convAdapters) => {
@@ -488,6 +501,7 @@ const analyzerCtx = {
   addComponent, addEntry, addResource, addUnresolved,
   conventions,
   coverage,
+  deltas,
   conventionConsumers: consumerMatchers(conventions, coverage),
 };
 
@@ -495,6 +509,17 @@ analyzeRoutes(analyzerCtx);
 analyzeDataAccess(analyzerCtx);
 analyzeMessaging(analyzerCtx);
 analyzeEntries(analyzerCtx);
+
+// 6.3b 差异脚本执行出错（抛异常 / 超时）：进未解决项，不阻断扫描
+for (const { script, hook, message } of scriptErrors.values()) {
+  addUnresolved({
+    kind: 'script_error',
+    file: script.file,
+    line: 0,
+    expression: hook,
+    detail: `差异脚本 ${script.id} 的 ${hook} 执行失败: ${message}`,
+  });
+}
 
 // 6.4 约定里的显式入口（规则表达不了的入口，由 AI 层逐个列出）
 for (const e of conventions.entries || []) {
@@ -538,6 +563,6 @@ for (const comp of outComponents.values()) emit('component', comp);
 for (const id of outEntries) emit('entry', id);
 for (const res of outResources.values()) emit('resource', res);
 for (const u of outUnresolved.values()) emit('unresolved', u);
-if (conv.exists) emit('coverage', coverage.snapshot());
+if (conv.exists || deltaLoad.scripts.length) emit('coverage', coverage.snapshot());
 
-console.error(`[atlas-go] files=${results.length} entities=${entities.length} components=${outComponents.size} entries=${outEntries.length} unresolved=${outUnresolved.size} conventions=${conv.exists ? 'project' : 'builtin'}`);
+console.error(`[atlas-go] files=${results.length} entities=${entities.length} components=${outComponents.size} entries=${outEntries.length} unresolved=${outUnresolved.size} conventions=${conv.exists ? 'project' : 'builtin'} scripts=${deltaLoad.scripts.length}`);

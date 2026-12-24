@@ -40,6 +40,7 @@ import java.util.concurrent.CountDownLatch;
                 AtlasCli.InitCmd.class,
                 AtlasCli.ScanCmd.class,
                 AtlasCli.AnnotateCmd.class,
+                AtlasCli.CheckCmd.class,
                 AtlasCli.FlowsCmd.class,
                 AtlasCli.NodeCmd.class,
                 AtlasCli.ServeCmd.class,
@@ -133,6 +134,42 @@ public class AtlasCli implements Runnable {
             } catch (Exception e) {
                 System.err.println("扫描失败: " + e.getMessage());
                 e.printStackTrace(System.err);
+                System.exit(1);
+            }
+        }
+    }
+
+    @Command(name = "check", description = "适配包核对：预期命中数、夹具、未处理项、审核轮次（最多驳回一次）")
+    static class CheckCmd implements Runnable {
+        @Option(names = {"--project", "-p"}, description = "项目根目录（默认当前目录）")
+        Path project;
+        @Option(names = "--json", description = "以 JSON 输出")
+        boolean json;
+        @Option(names = "--record", description = "记录一次审核结论：pass 或 veto")
+        String record;
+        @Option(names = "--note", description = "审核意见（配合 --record）")
+        String note;
+        @Option(names = "--mark-unhandled", description = "把未处理成功的形状写入 .atlas/unhandled.json / unhandled.md")
+        boolean markUnhandled;
+
+        @Override
+        public void run() {
+            Path root = resolveProject(project);
+            try {
+                AtlasCheck check = new AtlasCheck();
+                if (record != null && !record.isBlank()) {
+                    if (!"pass".equalsIgnoreCase(record) && !"veto".equalsIgnoreCase(record)) {
+                        System.err.println("--record 只能是 pass 或 veto");
+                        System.exit(1);
+                    }
+                    check.record(root, record.toLowerCase(), note);
+                }
+                AtlasCheck.Result r = check.run(root);
+                if (markUnhandled) check.markUnhandled(root, r);
+                System.out.print(json ? check.json(r) + "\n" : check.text(r));
+                if (!r.ok()) System.exit(1);
+            } catch (Exception e) {
+                System.err.println("核对失败: " + e.getMessage());
                 System.exit(1);
             }
         }

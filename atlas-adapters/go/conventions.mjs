@@ -167,7 +167,15 @@ export function symbolRuleFor(conventions, { name, receiverType } = {}) {
   return null
 }
 
-/** 覆盖度：每条约定命中了多少次（扫描时写入覆盖度报告，不写回约定文件） */
+/** 调用点去重键：同一条链上的中间调用、各分析器的重复询问都算一处 */
+export function siteKey(site) {
+  return site ? `${site.file}:${site.line}` : undefined
+}
+
+/**
+ * 覆盖度：每条约定 / 脚本命中了多少处（按调用点去重；扫描时写入覆盖度报告，不写回约定文件）。
+ * bump 的第三个参数是去重键（一般用 siteKey）；不给键时按次计数。
+ */
 export function createCoverage(conventions, source) {
   const counts = new Map()
   const declared = []
@@ -183,19 +191,28 @@ export function createCoverage(conventions, source) {
   for (const r of conventions?.messaging?.consumers || []) declare('messaging.consumers', r.id)
   for (const r of conventions?.schedulers || []) declare('schedulers', r.id)
   for (const r of conventions?.entries || []) declare('entries', r.name || r.handler)
+  const hitsOf = (k) => {
+    const v = counts.get(k)
+    return v instanceof Set ? v.size : (v || 0)
+  }
   return {
-    bump(kind, id) {
+    bump(kind, id, key) {
       if (!id) return
       const k = `${kind}|${id}`
-      counts.set(k, (counts.get(k) || 0) + 1)
+      if (!key) {
+        counts.set(k, (typeof counts.get(k) === 'number' ? counts.get(k) : 0) + 1)
+        return
+      }
+      if (!(counts.get(k) instanceof Set)) counts.set(k, new Set())
+      counts.get(k).add(key)
     },
     snapshot() {
-      const items = declared.map((d) => ({ ...d, hits: counts.get(`${d.kind}|${d.id}`) || 0 }))
-      for (const [k, hits] of counts) {
+      const items = declared.map((d) => ({ ...d, hits: hitsOf(`${d.kind}|${d.id}`) }))
+      for (const k of counts.keys()) {
         const i = k.indexOf('|')
         const kind = k.slice(0, i)
         const id = k.slice(i + 1)
-        if (!items.some((d) => d.kind === kind && d.id === id)) items.push({ kind, id, hits })
+        if (!items.some((d) => d.kind === kind && d.id === id)) items.push({ kind, id, hits: hitsOf(k) })
       }
       return { source, conventions: items }
     },

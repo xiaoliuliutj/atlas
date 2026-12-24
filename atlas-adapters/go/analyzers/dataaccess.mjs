@@ -110,6 +110,9 @@ export function analyzeDataAccess(ctx) {
         const val = resolveTableName(chosen)
         if (val) return { status: 'resolved', table: val }
       }
+      // 项目差异脚本：模型没有 TableName() 时由脚本按命名规则 / tag 推导
+      const viaScript = ctx.deltas?.modelTableName({ typeName: spec.typeName, rawType: spec.rawType, importSource: spec.importSource, file }, {})
+      if (viaScript?.value) return { status: 'resolved', table: String(viaScript.value), via: 'script' }
       if (spec.typeName) return { status: 'resolved', table: spec.typeName, lowConfidence: true }
       return { status: 'unresolved', expr: spec.expr || spec.typeName || '' }
     }
@@ -124,7 +127,7 @@ export function analyzeDataAccess(ctx) {
     const scope = scopeOf(site)
     const hints = { varTypeOf: (name) => varTypes.get(`${scope}|${name}`) }
     let recv = resolver.receiverTypeOf(site, file, hints)
-    let adapter = daAdapters.find((a) => a.matches && a.matches(recv))
+    let adapter = daAdapters.find((a) => a.matches && a.matches(recv, site))
     let inheritedSpecs = []
     if (!adapter && site.root?.kind === 'ident') {
       const hit = varTables.get(`${scope}|${site.root.name}`)

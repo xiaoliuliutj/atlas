@@ -146,6 +146,42 @@ entries:                                  # 规则表达不了的入口，逐个
 - `entries` 的 handler 可以写完整实体 id、`path#Recv.Method` 或 `path#Func`；找不到时进 unresolved。
 - 内置框架插件（`adapters/`）目前仍是代码，尚未改成同一 schema 的内置约定。
 
+## 项目差异脚本（`.atlas/adapters/*.mjs`）
+
+约定表达不了的转换由脚本做。脚本只做归一化（把项目写法转成约定和内置插件认识的事实），不做抽取；约定优先于脚本。
+
+```js
+export default {
+  apiVersion: 1,
+  id: 'holder-db',
+  rootType(site, api) { /* 链根类型：返回 { typeName, importSource }、raw 类型字符串或 null */ },
+  unwrapHandler(arg, api) { /* handler 拆包：返回真正的 handler 参数 */ },
+  modelTableName(spec, api) { /* 模型 → 表名：返回字符串或 null */ },
+}
+```
+
+- 脚本不能 import；在只读沙箱里执行（没有文件、网络、进程接口），每次钩子调用 200ms 超时。沙箱防的是写错，脚本要经人审核后提交。
+- `rootType` 优先于解析器：解析器认不出的链根（比如方法调用 `h.db()` 的返回类型）由脚本给出。
+- 脚本抛异常或超时不会中断扫描，记进 unresolved（`script_error`）。
+- 覆盖度按调用点（文件:行）去重，约定和脚本的命中数写入 `.atlas/model/coverage.json`。
+
+## 适配包核对（`atlas check`）
+
+```bash
+atlas check --json                                   # 预期命中数、夹具、未处理项、审核轮次
+atlas check --record veto --note "..."               # 审核者驳回（最多一次）
+atlas check --record pass --mark-unhandled           # 第二次放行，并标出未处理成功的形状
+```
+
+| 文件 | 内容 |
+|---|---|
+| `.atlas/expectations.yaml` | 每条约定 / 脚本的 `kind`、`id`、`expectHits` 和依据 |
+| `.atlas/adapters/fixtures.json` | 夹具：真实调用点（`file`、`line`）加期望（`kind`、`table`、`handler`、`path`…） |
+| `.atlas/review.json` | 审核记录（`pass` / `veto`） |
+| `.atlas/unhandled.json`、`.atlas/unhandled.md` | 第二次放行时标出的未处理形状 |
+
+预期与实际不一致或夹具失败时 `atlas check` 以非零码退出。流程见 `skills/atlas/SKILL.md`。
+
 ## 产出
 
 - 实体、调用边、文件解析状态

@@ -39,6 +39,7 @@ export function createResolver(index, options = {}) {
   const declaredWrappers = options.wrappers || []
   const facades = options.facades || []
   const coverage = options.coverage || null
+  const deltas = options.deltas || null
   const fileInfo = (file) => index.files.get(file)
 
   function dirForImportSource(importSource) {
@@ -138,7 +139,7 @@ export function createResolver(index, options = {}) {
   }
 
   /** http/cron/consumer 调用点根接收者 → 类型信息 */
-  function receiverTypeOf(site, file, hints = null) {
+  function receiverTypeOfBase(site, file, hints = null) {
     const root = site?.root || site?.receiver
     if (!root) return { typeName: '', raw: '', qualifier: '', importSource: '', dir: null, defs: [], constructorCallee: null }
     if (root.kind === 'ident') {
@@ -202,6 +203,24 @@ export function createResolver(index, options = {}) {
     }
     const info = resolveTypeInfo(root.rawType || root.type || '', root.type || '', file, { importSource: root.importSource || '' })
     return info
+  }
+
+  /**
+   * 链根类型：项目差异脚本优先（它认得解析器认不出的链根，比如方法调用 h.db() 的返回类型），
+   * 脚本不认时用解析器的结果
+   */
+  function receiverTypeOf(site, file, hints = null) {
+    if (deltas) {
+      const hit = deltas.rootType(site, { importOf: (name) => fileInfo(file)?.imports.get(name)?.source || '' })
+      if (hit) {
+        const v = hit.value
+        const ti = typeof v === 'string'
+          ? resolveTypeInfo(v, '', file, {})
+          : typeRefFromRaw(v.raw || v.typeName || '', v.typeName || '', file, { importSource: v.importSource || '' })
+        if (ti.typeName) return ti
+      }
+    }
+    return receiverTypeOfBase(site, file, hints)
   }
 
   function resolveMethod(typeInfo, methodName, ctx = {}) {
@@ -397,7 +416,7 @@ export function createResolver(index, options = {}) {
       if (declared) {
         const target = arg.args?.[declared.handlerArg]
         if (target) {
-          coverage?.bump('handlerWrapper', declared.method)
+          coverage?.bump('handlerWrapper', declared.method, ctx.siteKey || `${file}:${arg.text}`)
           const r = resolveCallable(target, withFile)
           return r.status === 'resolved' ? { ...r, via: 'wrapper' } : r
         }
@@ -422,6 +441,14 @@ export function createResolver(index, options = {}) {
           status: 'ambiguous',
           candidates: hits.flatMap((h) => h.candidates || []).slice(0, 20),
           reason: `call expression ${field || arg.text} has ${hits.length} callable args`,
+        }
+      }
+      // 4) 项目差异脚本的拆包钩子
+      if (deltas) {
+        const hit = deltas.unwrapHandler(arg, { importOf: (name) => fileInfo(file)?.imports.get(name)?.source || '' })
+        if (hit?.value) {
+          const r = resolveCallable(hit.value, withFile)
+          if (r.status !== 'unresolved') return { ...r, via: 'script' }
         }
       }
       // 构造器式包装：T{...} / NewX(...) 不当作 handler；返回 unresolved

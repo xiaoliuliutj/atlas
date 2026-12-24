@@ -4,7 +4,7 @@
  * 把 conventions.yaml 的每一类约定变成分析器认识的适配器对象，
  * 与 adapters/<类别>/*.mjs 插件走同一条路；分析器不需要知道约定长什么样。
  */
-import { importPathMatches, symbolCandidates, symbolMatches, typeMatchesAny } from '../conventions.mjs'
+import { importPathMatches, siteKey, symbolCandidates, symbolMatches, typeMatchesAny } from '../conventions.mjs'
 
 const asSet = (v) => new Set(Array.isArray(v) ? v : [])
 const isInt = (v) => Number.isInteger(v)
@@ -31,9 +31,9 @@ export function dataAccessAdapters(conventions, coverage) {
       id: c.id,
       kind: 'dataaccess',
       conventionId: c.id,
-      matches(recv) {
+      matches(recv, site) {
         const hit = typeMatchesAny(recv, c.receiverTypes) || importPathMatches(recv, c.importPaths)
-        if (hit) coverage?.bump('dataAccess', c.id)
+        if (hit) coverage?.bump('dataAccess', c.id, siteKey(site))
         return hit
       },
       classify(steps) {
@@ -92,9 +92,9 @@ export function producerAdapters(conventions, coverage) {
       id: c.id,
       kind: 'messaging',
       hasClientTypes: true,
-      matches(recv) {
+      matches(recv, site) {
         const hit = typeMatchesAny(recv, c.receiverTypes) || importPathMatches(recv, c.importPaths)
-        if (hit) coverage?.bump('messaging.producers', c.id)
+        if (hit) coverage?.bump('messaging.producers', c.id, siteKey(site))
         return hit
       },
       classify(field) {
@@ -114,7 +114,7 @@ export function consumerMatchers(conventions, coverage) {
     matches(site, recv) {
       const cands = symbolCandidates({ typeName: recv?.typeName, field: site.field, importSource: recv?.importSource })
       if (!symbolMatches(c.registrar, cands)) return false
-      coverage?.bump('messaging.consumers', c.id)
+      coverage?.bump('messaging.consumers', c.id, siteKey(site))
       return true
     },
   }))
@@ -134,7 +134,7 @@ export function schedulerAdapters(conventions, coverage) {
       const sArg = args[isInt(c.scheduleArg) ? c.scheduleArg : 0]
       const hArg = args[isInt(c.handlerArg) ? c.handlerArg : args.length - 1]
       if (!hArg) return []
-      coverage?.bump('schedulers', c.id)
+      coverage?.bump('schedulers', c.id, siteKey(site))
       const schedule = sArg ? hctx.stringValue(sArg) : null
       return [{
         entryType: 'cron',
