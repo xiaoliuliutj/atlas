@@ -98,4 +98,5 @@
 ## 9. 关联文档
 
 - `docs/2026-12-26-java-db-table-patterns.md`：Java 数据库表访问常见写法清单 + AI 声明表 → 代码层匹配协议
+- `docs/2026-12-26-go-db-table-patterns.md`：Go 数据库表访问常见写法清单 + AI 声明表 → 代码层匹配协议（Go 版）
 - `docs/2026-12-25-plugin-retrospective.md`：上一轮插件化尝试的复盘（bad case 与教训）

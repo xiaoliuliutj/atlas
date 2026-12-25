@@ -1,6 +1,6 @@
 # Java 数据库表访问常见写法清单 + AI 声明表 → 代码层匹配协议（2026-12-26）
 
-> 配套 `docs/2026-12-26-service-flow-contract.md`。
+> 配套 `docs/2026-12-26-service-flow-contract.md`；Go 版见 `docs/2026-12-26-go-db-table-patterns.md`。
 > 目的 1：把 Java 项目里「表名从哪来、怎么被访问」的常见写法列成册，作为代码层确定性抽取的覆盖清单。
 > 目的 2：约定「AI 层声明 service 使用了哪些表 → 代码层做匹配/校验」的协议。
 
