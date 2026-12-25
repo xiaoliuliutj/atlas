@@ -66,6 +66,7 @@ const FIELD_LABEL = {
   structure: '结构',
   ttl: 'TTL',
   description: '说明',
+  methods: '方法',
 };
 const ROW_KEYS = ['method', 'path', 'cron', 'handler', 'service', 'topic', 'role', 'group', 'table', 'operation', 'className', 'key', 'structure', 'ttl', 'description', 'note'];
 
