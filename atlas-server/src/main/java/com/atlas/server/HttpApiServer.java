@@ -144,6 +144,15 @@ public class HttpApiServer {
                 else sendJson(ex, 200, new ApiResponse<>(data));
                 return;
             }
+            if (rest.equals("/view-model") && "GET".equals(method)) {
+                java.nio.file.Path vm = service.root() == null ? null : service.root().resolve(".atlas").resolve("flow").resolve("view-model.json");
+                if (vm == null || !java.nio.file.Files.isRegularFile(vm)) {
+                    sendJson(ex, 404, err("view_model_not_found"));
+                } else {
+                    send(ex, 200, "application/json; charset=utf-8", java.nio.file.Files.readAllBytes(vm));
+                }
+                return;
+            }
             if (rest.equals("/rescan") && "POST".equals(method)) {
                 if (rescanHandler == null) {
                     sendJson(ex, 501, err("rescan_not_configured"));
@@ -215,6 +224,10 @@ public class HttpApiServer {
             case "/app.js" -> {
                 res = "/web/app.js";
                 ct = "text/javascript; charset=utf-8";
+            }
+            case "/sample-view-model.json" -> {
+                res = "/web/sample-view-model.json";
+                ct = "application/json; charset=utf-8";
             }
             default -> {
                 return false;

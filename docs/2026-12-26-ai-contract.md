@@ -134,11 +134,15 @@
 
 ## 5. 人类视图消费（view-model）
 
-- 前端只读 `flow/view-model.json`，不读 AI 原始输出
-- 节点：`{ id, kind: entry | step | kafka, title, summary, status, anchors[], detailRef }`
-- 边：`{ from, to, type: http | db | redis | kafka_produce | kafka_consume | rpc, status }`（前端按 type 上不同颜色箭头）
-- 附件挂在步骤节点上：`db`（表/列/SQL）、`redis`（key/结构/TTL）、`kafka`（topic/配置/生产消费/消费入口）、`dao`（类/结构体/方法）
-- 详情页按块类型取 `detailRef`：service 块（总览结构图 + 函数体抽象 + 交互）、db 块、redis 块、kafka 块
+- 前端只读 `view-model.json`（`.atlas/flow/view-model.json`，经 `/api/v0/view-model` 提供），不读旧扫描器的 flows/domains，也不读 AI 原始输出；没有该文件时看板回退到示例视图（`sample-view-model.json`，界面明确标注示例）
+- 结构：
+  - `groups[]`：`{ id, title, summary, status, entries[] }`——`title` 是 AI 定的业务名（如「订单」）；左侧导航只展示业务分组，不展示表名 / 模块名 / 代码标识
+  - `entries[]`：`{ id, title, kind: http | schedule | mq, method?, path?, cron?, nodes[], links[], attachments[] }`——入口标题是业务动作名；每个入口一条主链
+  - `nodes[]`：`{ id, kind: entry | step | kafka, title, summary, status, interaction?, detail }`；`detail` 按类型给 `anchors`（`{file, line}[]`）、`method`、`handler`、`topic`、`role`、`cron` 等
+  - `links[]`：`{ from, to, type: http | schedule | flow | rpc | db | redis | kafka_produce | kafka_consume, label?, status }`，前端按 type 上不同颜色箭头（`flow` = 步骤流转，虚线）
+  - `attachments[]`：`{ id, stepId, type: db | redis | dao | kafka, title, summary, status, detail }`，挂在 `stepId` 对应步骤下方
+- 状态：`verified | unverified | refuted`（已核实 / 待确认 / 已驳回），卡片、抽屉、图例统一使用
+- 详情抽屉按节点/附件类型渲染 `detail`：db（表名、列、SQL）、redis（key、结构、TTL、说明）、dao（类、方法）、kafka（topic、角色、备注）；锚点可复制 `file:line`
 
 ## 6. 关联文档
 

@@ -1,0 +1,801 @@
+{
+  "schemaVersion": "view-model/1",
+  "project": { "name": "mall", "language": "java" },
+  "generatedAt": "2026-12-26T01:10:00+08:00",
+  "groups": [
+    {
+      "id": "group:order",
+      "title": "订单",
+      "summary": "下单、支付与超时取消",
+      "status": "verified",
+      "entries": [
+        {
+          "id": "entry:create-order",
+          "title": "创建订单",
+          "kind": "http",
+          "method": "POST",
+          "path": "/order/generateOrder",
+          "nodes": [
+            {
+              "id": "e-create",
+              "kind": "entry",
+              "title": "创建订单",
+              "summary": "用户提交购物车生成订单",
+              "status": "verified",
+              "detail": {
+                "method": "POST",
+                "path": "/order/generateOrder",
+                "handler": "OmsPortalOrderController.generateOrder",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/controller/OmsPortalOrderController.java", "line": 40 }]
+              }
+            },
+            {
+              "id": "s-stock",
+              "kind": "step",
+              "title": "校验库存与商品",
+              "summary": "确认收货地址，逐项校验并锁定商品库存",
+              "status": "verified",
+              "interaction": "循环",
+              "detail": {
+                "method": "OmsPortalOrderServiceImpl.generateOrder",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java", "line": 93 }]
+              }
+            },
+            {
+              "id": "s-promo",
+              "kind": "step",
+              "title": "计算优惠与应付金额",
+              "summary": "结合优惠券、积分与促销计算订单金额",
+              "status": "verified",
+              "detail": {
+                "method": "OmsPortalOrderServiceImpl.generateOrder",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java", "line": 120 }]
+              }
+            },
+            {
+              "id": "s-save",
+              "kind": "step",
+              "title": "写入订单与订单项",
+              "summary": "生成订单号，写入订单主表与订单明细",
+              "status": "verified",
+              "detail": {
+                "method": "OmsPortalOrderServiceImpl.generateOrder",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java", "line": 180 }]
+              }
+            },
+            {
+              "id": "k-order-timeout",
+              "kind": "kafka",
+              "title": "订单超时消息",
+              "summary": "下单后投递延迟消息，触发超时取消",
+              "status": "verified",
+              "detail": {
+                "topic": "orderId",
+                "role": "produce",
+                "note": "生产端 CancelOrderSender，消费端 CancelOrderReceiver"
+              }
+            },
+            {
+              "id": "s-consume-cancel",
+              "kind": "step",
+              "title": "消费并关闭超时订单",
+              "summary": "收到超时消息后关闭订单、回滚优惠并释放库存",
+              "status": "verified",
+              "detail": {
+                "method": "OmsPortalOrderServiceImpl.cancelOrder",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/component/CancelOrderReceiver.java", "line": 30 }]
+              }
+            }
+          ],
+          "links": [
+            { "from": "e-create", "to": "s-stock", "type": "http", "status": "verified" },
+            { "from": "s-stock", "to": "s-promo", "type": "flow", "status": "verified" },
+            { "from": "s-promo", "to": "s-save", "type": "flow", "status": "verified" },
+            { "from": "s-save", "to": "k-order-timeout", "type": "kafka_produce", "status": "verified" },
+            { "from": "k-order-timeout", "to": "s-consume-cancel", "type": "kafka_consume", "status": "verified" }
+          ],
+          "attachments": [
+            {
+              "id": "a-sku-stock",
+              "stepId": "s-stock",
+              "type": "db",
+              "title": "pms_sku_stock",
+              "summary": "读 · 校验并锁定库存",
+              "status": "verified",
+              "detail": {
+                "table": "pms_sku_stock",
+                "operation": "read",
+                "columns": ["id", "product_id", "sku_code", "stock", "lock_stock"],
+                "sql": "SELECT * FROM pms_sku_stock WHERE id = #{skuId} FOR UPDATE"
+              }
+            },
+            {
+              "id": "a-order-setting",
+              "stepId": "s-stock",
+              "type": "db",
+              "title": "oms_order_setting",
+              "summary": "读 · 查询订单设置",
+              "status": "verified",
+              "detail": {
+                "table": "oms_order_setting",
+                "operation": "read",
+                "sql": "SELECT * FROM oms_order_setting WHERE id = 1"
+              }
+            },
+            {
+              "id": "a-coupon-history",
+              "stepId": "s-promo",
+              "type": "db",
+              "title": "sms_coupon_history",
+              "summary": "读 · 匹配可用优惠券",
+              "status": "verified",
+              "detail": {
+                "table": "sms_coupon_history",
+                "operation": "read",
+                "sql": "SELECT * FROM sms_coupon_history WHERE member_id = #{memberId} AND use_status = 0"
+              }
+            },
+            {
+              "id": "a-order",
+              "stepId": "s-save",
+              "type": "db",
+              "title": "oms_order",
+              "summary": "写 · 订单主表",
+              "status": "verified",
+              "detail": {
+                "table": "oms_order",
+                "operation": "write",
+                "sql": "INSERT INTO oms_order (member_id, order_sn, status, total_amount) VALUES (#{memberId}, #{orderSn}, 0, #{totalAmount})"
+              }
+            },
+            {
+              "id": "a-order-item",
+              "stepId": "s-save",
+              "type": "db",
+              "title": "oms_order_item",
+              "summary": "写 · 订单明细",
+              "status": "verified",
+              "detail": {
+                "table": "oms_order_item",
+                "operation": "write",
+                "sql": "INSERT INTO oms_order_item (order_id, product_id, product_sku_code, product_quantity) VALUES (...)"
+              }
+            },
+            {
+              "id": "a-order-dao",
+              "stepId": "s-save",
+              "type": "dao",
+              "title": "OmsPortalOrderDao",
+              "summary": "DAO 封装 · 订单落库",
+              "status": "verified",
+              "detail": {
+                "className": "com.macro.mall.portal.dao.OmsPortalOrderDao",
+                "methods": ["insert", "insertList", "updateOrderStatus", "releaseSkuStockLock"]
+              }
+            }
+          ]
+        },
+        {
+          "id": "entry:timeout-cancel",
+          "title": "超时订单自动取消",
+          "kind": "schedule",
+          "cron": "0 0/10 * * * ?",
+          "nodes": [
+            {
+              "id": "e-sched",
+              "kind": "entry",
+              "title": "超时订单自动取消",
+              "summary": "每 10 分钟扫描一次超时未支付订单",
+              "status": "verified",
+              "detail": {
+                "cron": "0 0/10 * * * ?",
+                "handler": "OrderTimeOutCancelTask.cancelTimeOutOrder",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/component/OrderTimeOutCancelTask.java", "line": 24 }]
+              }
+            },
+            {
+              "id": "s-t1",
+              "kind": "step",
+              "title": "查询超时未支付订单",
+              "summary": "按创建时间与支付状态筛选待关闭订单",
+              "status": "verified",
+              "detail": {
+                "method": "OmsPortalOrderServiceImpl.cancelTimeOutOrder",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java", "line": 310 }]
+              }
+            },
+            {
+              "id": "s-t2",
+              "kind": "step",
+              "title": "关闭订单并退回优惠券",
+              "summary": "更新订单状态，退回已锁定的优惠券与积分",
+              "status": "verified",
+              "detail": {
+                "method": "OmsPortalOrderServiceImpl.updateCouponStatus",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsPortalOrderServiceImpl.java", "line": 360 }]
+              }
+            },
+            {
+              "id": "s-t3",
+              "kind": "step",
+              "title": "释放锁定库存",
+              "summary": "恢复商品库存并记录流水",
+              "status": "verified",
+              "detail": {
+                "method": "OmsPortalOrderDao.releaseSkuStockLock",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/dao/OmsPortalOrderDao.java", "line": 70 }]
+              }
+            },
+            {
+              "id": "s-t4",
+              "kind": "step",
+              "title": "清理会员缓存",
+              "summary": "删除会员缓存，下次读取自动重建",
+              "status": "verified",
+              "detail": {
+                "method": "UmsMemberCacheServiceImpl.delMember",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/UmsMemberCacheServiceImpl.java", "line": 45 }]
+              }
+            }
+          ],
+          "links": [
+            { "from": "e-sched", "to": "s-t1", "type": "schedule", "status": "verified" },
+            { "from": "s-t1", "to": "s-t2", "type": "flow", "status": "verified" },
+            { "from": "s-t2", "to": "s-t3", "type": "flow", "status": "verified" },
+            { "from": "s-t3", "to": "s-t4", "type": "flow", "status": "verified" }
+          ],
+          "attachments": [
+            {
+              "id": "a-t1-order",
+              "stepId": "s-t1",
+              "type": "db",
+              "title": "oms_order",
+              "summary": "读 · 查询超时未支付订单",
+              "status": "verified",
+              "detail": {
+                "table": "oms_order",
+                "operation": "read",
+                "sql": "SELECT * FROM oms_order WHERE status = 0 AND create_time < #{deadline}"
+              }
+            },
+            {
+              "id": "a-t2-order",
+              "stepId": "s-t2",
+              "type": "db",
+              "title": "oms_order",
+              "summary": "写 · 更新订单为已关闭",
+              "status": "verified",
+              "detail": {
+                "table": "oms_order",
+                "operation": "write",
+                "sql": "UPDATE oms_order SET status = 4 WHERE id = #{orderId}"
+              }
+            },
+            {
+              "id": "a-t2-coupon",
+              "stepId": "s-t2",
+              "type": "db",
+              "title": "sms_coupon_history",
+              "summary": "写 · 退回优惠券",
+              "status": "verified",
+              "detail": {
+                "table": "sms_coupon_history",
+                "operation": "write",
+                "sql": "UPDATE sms_coupon_history SET use_status = 0 WHERE order_id = #{orderId}"
+              }
+            },
+            {
+              "id": "a-t3-stock",
+              "stepId": "s-t3",
+              "type": "db",
+              "title": "pms_sku_stock",
+              "summary": "写 · 释放锁定库存",
+              "status": "verified",
+              "detail": {
+                "table": "pms_sku_stock",
+                "operation": "write",
+                "sql": "UPDATE pms_sku_stock SET stock = stock + #{qty}, lock_stock = lock_stock - #{qty} WHERE id = #{skuId}"
+              }
+            },
+            {
+              "id": "a-t4-cache",
+              "stepId": "s-t4",
+              "type": "redis",
+              "title": "ums:member:{id}",
+              "summary": "删除 · 会员缓存",
+              "status": "verified",
+              "detail": {
+                "key": "ums:member:{id}",
+                "structure": "string",
+                "ttl": null,
+                "description": "会员信息缓存，删除后下次读取回源数据库重建"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "group:cart",
+      "title": "购物车",
+      "summary": "购物车商品的加入与查询",
+      "status": "verified",
+      "entries": [
+        {
+          "id": "entry:add-cart",
+          "title": "加入购物车",
+          "kind": "http",
+          "method": "POST",
+          "path": "/cart/add",
+          "nodes": [
+            {
+              "id": "e-add-cart",
+              "kind": "entry",
+              "title": "加入购物车",
+              "summary": "用户把商品加入购物车",
+              "status": "verified",
+              "detail": {
+                "method": "POST",
+                "path": "/cart/add",
+                "handler": "OmsCartItemController.add",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/controller/OmsCartItemController.java", "line": 33 }]
+              }
+            },
+            {
+              "id": "s-c1",
+              "kind": "step",
+              "title": "校验商品与库存",
+              "summary": "确认商品可售、库存充足",
+              "status": "verified",
+              "detail": {
+                "method": "OmsCartItemServiceImpl.add",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsCartItemServiceImpl.java", "line": 48 }]
+              }
+            },
+            {
+              "id": "s-c2",
+              "kind": "step",
+              "title": "写入购物车",
+              "summary": "写入购物车记录并刷新购物车缓存",
+              "status": "verified",
+              "detail": {
+                "method": "OmsCartItemServiceImpl.add",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsCartItemServiceImpl.java", "line": 60 }]
+              }
+            }
+          ],
+          "links": [
+            { "from": "e-add-cart", "to": "s-c1", "type": "http", "status": "verified" },
+            { "from": "s-c1", "to": "s-c2", "type": "flow", "status": "verified" }
+          ],
+          "attachments": [
+            {
+              "id": "a-c-product",
+              "stepId": "s-c1",
+              "type": "db",
+              "title": "pms_product",
+              "summary": "读 · 校验商品状态",
+              "status": "verified",
+              "detail": {
+                "table": "pms_product",
+                "operation": "read",
+                "sql": "SELECT * FROM pms_product WHERE id = #{productId}"
+              }
+            },
+            {
+              "id": "a-c-stock",
+              "stepId": "s-c1",
+              "type": "db",
+              "title": "pms_sku_stock",
+              "summary": "读 · 校验库存",
+              "status": "verified",
+              "detail": {
+                "table": "pms_sku_stock",
+                "operation": "read",
+                "sql": "SELECT * FROM pms_sku_stock WHERE product_id = #{productId}"
+              }
+            },
+            {
+              "id": "a-c-cart",
+              "stepId": "s-c2",
+              "type": "db",
+              "title": "cart_item",
+              "summary": "写 · 购物车记录",
+              "status": "verified",
+              "detail": {
+                "table": "cart_item",
+                "operation": "write",
+                "sql": "INSERT INTO cart_item (member_id, product_id, quantity) VALUES (#{memberId}, #{productId}, #{quantity})"
+              }
+            },
+            {
+              "id": "a-c-cache",
+              "stepId": "s-c2",
+              "type": "redis",
+              "title": "cart:items:{memberId}",
+              "summary": "写 · 刷新购物车缓存",
+              "status": "verified",
+              "detail": {
+                "key": "cart:items:{memberId}",
+                "structure": "hash",
+                "ttl": "1800s",
+                "description": "会员购物车内容缓存，商品变更后刷新"
+              }
+            }
+          ]
+        },
+        {
+          "id": "entry:list-cart",
+          "title": "查看购物车",
+          "kind": "http",
+          "method": "GET",
+          "path": "/cart/list",
+          "nodes": [
+            {
+              "id": "e-list-cart",
+              "kind": "entry",
+              "title": "查看购物车",
+              "summary": "会员查看当前购物车内容",
+              "status": "verified",
+              "detail": {
+                "method": "GET",
+                "path": "/cart/list",
+                "handler": "OmsCartItemController.list",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/controller/OmsCartItemController.java", "line": 45 }]
+              }
+            },
+            {
+              "id": "s-c3",
+              "kind": "step",
+              "title": "加载购物车内容",
+              "summary": "优先读缓存，缓存缺失时回源数据库",
+              "status": "verified",
+              "detail": {
+                "method": "OmsCartItemServiceImpl.list",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/OmsCartItemServiceImpl.java", "line": 83 }]
+              }
+            }
+          ],
+          "links": [
+            { "from": "e-list-cart", "to": "s-c3", "type": "http", "status": "verified" }
+          ],
+          "attachments": [
+            {
+              "id": "a-c3-cache",
+              "stepId": "s-c3",
+              "type": "redis",
+              "title": "cart:items:{memberId}",
+              "summary": "读 · 购物车缓存",
+              "status": "verified",
+              "detail": {
+                "key": "cart:items:{memberId}",
+                "structure": "hash",
+                "ttl": "1800s"
+              }
+            },
+            {
+              "id": "a-c3-db",
+              "stepId": "s-c3",
+              "type": "db",
+              "title": "cart_item",
+              "summary": "读 · 回源购物车记录",
+              "status": "verified",
+              "detail": {
+                "table": "cart_item",
+                "operation": "read",
+                "sql": "SELECT * FROM cart_item WHERE member_id = #{memberId}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "group:product",
+      "title": "商品",
+      "summary": "商品查询与上下架管理",
+      "status": "unverified",
+      "entries": [
+        {
+          "id": "entry:list-product",
+          "title": "分页查询商品",
+          "kind": "http",
+          "method": "GET",
+          "path": "/product/list",
+          "nodes": [
+            {
+              "id": "e-list-product",
+              "kind": "entry",
+              "title": "分页查询商品",
+              "summary": "后台按条件分页查看商品",
+              "status": "verified",
+              "detail": {
+                "method": "GET",
+                "path": "/product/list",
+                "handler": "PmsProductController.list",
+                "service": "mall-admin",
+                "anchors": [{ "file": "mall-admin/src/main/java/com/macro/mall/controller/PmsProductController.java", "line": 40 }]
+              }
+            },
+            {
+              "id": "s-p1",
+              "kind": "step",
+              "title": "按条件筛选商品",
+              "summary": "按关键词、分类、品牌与上架状态筛选",
+              "status": "verified",
+              "detail": {
+                "method": "PmsProductServiceImpl.list",
+                "service": "mall-admin",
+                "anchors": [{ "file": "mall-admin/src/main/java/com/macro/mall/service/impl/PmsProductServiceImpl.java", "line": 60 }]
+              }
+            },
+            {
+              "id": "s-p2",
+              "kind": "step",
+              "title": "补全分类与品牌信息",
+              "summary": "关联商品分类与品牌名称，组装展示数据",
+              "status": "verified",
+              "detail": {
+                "method": "PmsProductServiceImpl.list",
+                "service": "mall-admin",
+                "anchors": [{ "file": "mall-admin/src/main/java/com/macro/mall/service/impl/PmsProductServiceImpl.java", "line": 75 }]
+              }
+            }
+          ],
+          "links": [
+            { "from": "e-list-product", "to": "s-p1", "type": "http", "status": "verified" },
+            { "from": "s-p1", "to": "s-p2", "type": "flow", "status": "verified" }
+          ],
+          "attachments": [
+            {
+              "id": "a-p-product",
+              "stepId": "s-p1",
+              "type": "db",
+              "title": "pms_product",
+              "summary": "读 · 分页查询商品",
+              "status": "verified",
+              "detail": {
+                "table": "pms_product",
+                "operation": "read",
+                "sql": "SELECT * FROM pms_product WHERE delete_status = 0 ORDER BY id DESC"
+              }
+            },
+            {
+              "id": "a-p-category",
+              "stepId": "s-p2",
+              "type": "db",
+              "title": "pms_product_category",
+              "summary": "读 · 商品分类",
+              "status": "verified",
+              "detail": {
+                "table": "pms_product_category",
+                "operation": "read",
+                "sql": "SELECT * FROM pms_product_category WHERE id = #{categoryId}"
+              }
+            },
+            {
+              "id": "a-p-brand",
+              "stepId": "s-p2",
+              "type": "db",
+              "title": "pms_brand",
+              "summary": "读 · 商品品牌",
+              "status": "verified",
+              "detail": {
+                "table": "pms_brand",
+                "operation": "read",
+                "sql": "SELECT * FROM pms_brand WHERE id = #{brandId}"
+              }
+            }
+          ]
+        },
+        {
+          "id": "entry:publish-product",
+          "title": "商品上下架",
+          "kind": "http",
+          "method": "POST",
+          "path": "/product/updatePublishStatus",
+          "nodes": [
+            {
+              "id": "e-publish-product",
+              "kind": "entry",
+              "title": "商品上下架",
+              "summary": "后台批量上架或下架商品",
+              "status": "verified",
+              "detail": {
+                "method": "POST",
+                "path": "/product/updatePublishStatus",
+                "handler": "PmsProductController.updatePublishStatus",
+                "service": "mall-admin",
+                "anchors": [{ "file": "mall-admin/src/main/java/com/macro/mall/controller/PmsProductController.java", "line": 92 }]
+              }
+            },
+            {
+              "id": "s-p3",
+              "kind": "step",
+              "title": "更新商品上下架状态",
+              "summary": "批量更新商品的上架状态",
+              "status": "verified",
+              "detail": {
+                "method": "PmsProductServiceImpl.updatePublishStatus",
+                "service": "mall-admin",
+                "anchors": [{ "file": "mall-admin/src/main/java/com/macro/mall/service/impl/PmsProductServiceImpl.java", "line": 200 }]
+              }
+            },
+            {
+              "id": "s-p4",
+              "kind": "step",
+              "title": "同步商品搜索索引",
+              "summary": "更新商品搜索索引，保证搜索结果一致",
+              "status": "unverified",
+              "detail": {
+                "note": "代码锚点里没找到搜索索引同步的实现，待 AI 重新确认",
+                "anchors": []
+              }
+            }
+          ],
+          "links": [
+            { "from": "e-publish-product", "to": "s-p3", "type": "http", "status": "verified" },
+            { "from": "s-p3", "to": "s-p4", "type": "flow", "status": "unverified" }
+          ],
+          "attachments": [
+            {
+              "id": "a-p3-product",
+              "stepId": "s-p3",
+              "type": "db",
+              "title": "pms_product",
+              "summary": "写 · 更新上架状态",
+              "status": "verified",
+              "detail": {
+                "table": "pms_product",
+                "operation": "write",
+                "sql": "UPDATE pms_product SET publish_status = #{publishStatus} WHERE id IN (#{ids})"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "group:member",
+      "title": "会员",
+      "summary": "会员资料与收货地址",
+      "status": "verified",
+      "entries": [
+        {
+          "id": "entry:member-info",
+          "title": "获取会员信息",
+          "kind": "http",
+          "method": "GET",
+          "path": "/member/info",
+          "nodes": [
+            {
+              "id": "e-member-info",
+              "kind": "entry",
+              "title": "获取会员信息",
+              "summary": "读取当前登录会员的资料",
+              "status": "verified",
+              "detail": {
+                "method": "GET",
+                "path": "/member/info",
+                "handler": "UmsMemberController.info",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/controller/UmsMemberController.java", "line": 55 }]
+              }
+            },
+            {
+              "id": "s-m1",
+              "kind": "step",
+              "title": "读取会员资料",
+              "summary": "先读会员缓存，缺失时回源数据库",
+              "status": "verified",
+              "detail": {
+                "method": "UmsMemberServiceImpl.getMemberInfo",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/UmsMemberServiceImpl.java", "line": 120 }]
+              }
+            }
+          ],
+          "links": [
+            { "from": "e-member-info", "to": "s-m1", "type": "http", "status": "verified" }
+          ],
+          "attachments": [
+            {
+              "id": "a-m1-cache",
+              "stepId": "s-m1",
+              "type": "redis",
+              "title": "ums:member:{id}",
+              "summary": "读 · 会员缓存",
+              "status": "verified",
+              "detail": {
+                "key": "ums:member:{id}",
+                "structure": "string",
+                "ttl": null
+              }
+            },
+            {
+              "id": "a-m1-db",
+              "stepId": "s-m1",
+              "type": "db",
+              "title": "ums_member",
+              "summary": "读 · 会员资料",
+              "status": "verified",
+              "detail": {
+                "table": "ums_member",
+                "operation": "read",
+                "sql": "SELECT * FROM ums_member WHERE id = #{memberId}"
+              }
+            }
+          ]
+        },
+        {
+          "id": "entry:address-list",
+          "title": "收货地址列表",
+          "kind": "http",
+          "method": "GET",
+          "path": "/member/address/list",
+          "nodes": [
+            {
+              "id": "e-address-list",
+              "kind": "entry",
+              "title": "收货地址列表",
+              "summary": "会员查看自己的收货地址",
+              "status": "verified",
+              "detail": {
+                "method": "GET",
+                "path": "/member/address/list",
+                "handler": "UmsMemberReceiveAddressController.list",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/controller/UmsMemberReceiveAddressController.java", "line": 35 }]
+              }
+            },
+            {
+              "id": "s-m2",
+              "kind": "step",
+              "title": "查询收货地址",
+              "summary": "按会员查询收货地址列表",
+              "status": "verified",
+              "detail": {
+                "method": "UmsMemberReceiveAddressServiceImpl.list",
+                "service": "mall-portal",
+                "anchors": [{ "file": "mall-portal/src/main/java/com/macro/mall/portal/service/impl/UmsMemberReceiveAddressServiceImpl.java", "line": 40 }]
+              }
+            }
+          ],
+          "links": [
+            { "from": "e-address-list", "to": "s-m2", "type": "http", "status": "verified" }
+          ],
+          "attachments": [
+            {
+              "id": "a-m2-db",
+              "stepId": "s-m2",
+              "type": "db",
+              "title": "ums_member_receive_address",
+              "summary": "读 · 收货地址列表",
+              "status": "verified",
+              "detail": {
+                "table": "ums_member_receive_address",
+                "operation": "read",
+                "sql": "SELECT * FROM ums_member_receive_address WHERE member_id = #{memberId}"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
