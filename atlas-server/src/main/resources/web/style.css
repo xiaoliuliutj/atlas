@@ -193,6 +193,7 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; background:
   white-space: nowrap;
 }
 .tag-http { background: var(--accent-soft); color: var(--accent-dark); }
+.tag-rpc { background: var(--teal-soft); color: #0b5a6e; }
 .tag-schedule { background: var(--schedule-soft); color: #3f6a28; }
 .tag-mq { background: var(--amber-soft); color: #8a5a12; }
 .tag-kafka { background: var(--purple-soft); color: #52358f; }

@@ -109,6 +109,7 @@ function fmtTime(t) {
 function entryKindMeta(kind) {
   if (kind === 'schedule') return { tag: '定时', cls: 'tag-schedule' };
   if (kind === 'mq') return { tag: 'MQ', cls: 'tag-mq' };
+  if (kind === 'rpc') return { tag: 'RPC', cls: 'tag-rpc' };
   return { tag: 'HTTP', cls: 'tag-http' };
 }
 function entrySub(e) {
@@ -406,10 +407,13 @@ function buildChain(entry) {
   return { entry, nodes, links, atts, attById, cols, stepNo };
 }
 
-function nodeMeta(n, no) {
+function nodeMeta(n, no, entryKind) {
   const d = n.detail || {};
   if (n.kind === 'entry') {
-    const km = n.kind === 'schedule' ? { tag: '定时入口', cls: 'tag-schedule' } : n.kind === 'mq' ? { tag: 'MQ 入口', cls: 'tag-mq' } : { tag: 'HTTP 入口', cls: 'tag-http' };
+    const km = entryKind === 'schedule' ? { tag: '定时入口', cls: 'tag-schedule' }
+      : entryKind === 'mq' ? { tag: 'MQ 入口', cls: 'tag-mq' }
+      : entryKind === 'rpc' ? { tag: 'RPC 入口', cls: 'tag-rpc' }
+      : { tag: 'HTTP 入口', cls: 'tag-http' };
     return { tag: km.tag, cls: km.cls, nodeCls: 'node-entry', sub: entryDetailSub(n) };
   }
   if (n.kind === 'step') {
@@ -430,7 +434,7 @@ function attMeta(a) {
 function nodeHtml(id) {
   const ch = S.chain;
   const n = ch.nodes.get(id);
-  const m = nodeMeta(n, ch.stepNo.get(id));
+  const m = nodeMeta(n, ch.stepNo.get(id), ch.entry.kind);
   const atts = ch.atts.get(id) || [];
   const attHtml = atts.length ? `<div class="att-stack">${atts.map(a => {
     const am = attMeta(a);
@@ -620,7 +624,7 @@ function anchorsBlock(anchors) {
 
 function nodeDrawerHtml(n) {
   const d = n.detail || {};
-  const m = nodeMeta(n, S.chain.stepNo.get(n.id));
+  const m = nodeMeta(n, S.chain.stepNo.get(n.id), S.chain.entry.kind);
   const inter = n.interaction ? `<span class="inter-tag">${esc(n.interaction)}</span>` : '';
   const kvRows = detailRows(d, new Set(['sql', 'columns', 'anchors'])) + columnsBlock(d);
   return drawerShell('节点详情', `
