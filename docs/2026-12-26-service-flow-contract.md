@@ -94,3 +94,8 @@
 3. **Java 侧 unresolved 队列**：调用解析不到、接口无实现、mapper 方法无 SQL 等写入 unresolved，不再静默丢弃
 4. **Mongo Repository 区分**：识别为 mongo/附件类型，不混进 SQL db 组件
 5. 按本约定实现「AI 框架 + 代码锚点校验」和两类视图
+
+## 9. 关联文档
+
+- `docs/2026-12-26-java-db-table-patterns.md`：Java 数据库表访问常见写法清单 + AI 声明表 → 代码层匹配协议
+- `docs/2026-12-25-plugin-retrospective.md`：上一轮插件化尝试的复盘（bad case 与教训）
