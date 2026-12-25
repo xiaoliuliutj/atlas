@@ -99,4 +99,7 @@
 
 - `docs/2026-12-26-java-db-table-patterns.md`：Java 数据库表访问常见写法清单 + AI 声明表 → 代码层匹配协议
 - `docs/2026-12-26-go-db-table-patterns.md`：Go 数据库表访问常见写法清单 + AI 声明表 → 代码层匹配协议（Go 版）
+- `docs/2026-12-26-resource-patterns.md`：Redis / Kafka·MQ / HTTP·RPC / 入口写法清单（Java + Go）与匹配协议
+- `docs/2026-12-26-ai-contract.md`：AI 视图、AI 框架 schema、校验回环、落盘产物
+- `docs/2026-12-26-implementation-plan.md`：完整实施方案（模块、里程碑、验收、风险）
 - `docs/2026-12-25-plugin-retrospective.md`：上一轮插件化尝试的复盘（bad case 与教训）
