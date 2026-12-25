@@ -50,6 +50,12 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
     private static final Pattern TABLE_PATTERN = Pattern.compile(
             "(?i)\\b(?:from|join|into|update)\\s+([`a-zA-Z_][\\w$]*(?:\\.[`a-zA-Z_][\\w$]*)?)");
     private static final Set<String> SQL_STOP_WORDS = Set.of("select", "dual", "set", "values", "where", "table");
+    private static final Set<String> SYSTEM_SCHEMA_PREFIXES = Set.of(
+            "information_schema.", "mysql.", "pg_catalog.", "performance_schema.", "sys.");
+    private static final Set<String> SYSTEM_TABLES = Set.of(
+            "dual", "pg_class", "pg_namespace", "pg_attribute", "pg_index", "pg_indexes", "pg_proc",
+            "pg_type", "pg_tables", "pg_database", "pg_sequence", "pg_sequences", "pg_views",
+            "sqlite_master", "sqlite_sequence");
 
     @Override
     public String id() {
@@ -83,6 +89,12 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
         Set<String> allTables = new LinkedHashSet<>();
         Map<String, SqlInfo> byMethod = new HashMap<>();
         String file;
+    }
+
+    private static class EntityTable {
+        String table;
+        boolean derived;
+        String entityName;
     }
 
     @Override
@@ -198,6 +210,12 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
 
     private void extractMyBatis(FactBatch facts, Map<String, List<CodeEntity>> methodsByClass,
                                 Map<String, MapperXml> mapperXmls, FrameworkResult res, Map<String, Resource> resources) {
+        Map<String, List<CodeEntity>> typesBySimple = new HashMap<>();
+        for (CodeEntity e : facts.entities) {
+            if (!isType(e) || e.name == null) continue;
+            typesBySimple.computeIfAbsent(e.name, k -> new ArrayList<>()).add(e);
+        }
+        Map<String, EntityTable> mpTableCache = new HashMap<>();
         for (CodeEntity c : facts.entities) {
             if (!isType(c)) continue;
             boolean mapper = c.hasAnnotation("Mapper") || (c.role != null && c.role.contains("mapper"))
@@ -224,6 +242,14 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
                     tables.addAll(xml.allTables);
                     if (!tables.isEmpty()) source = "xml-fragment";
                 }
+                if (tables.isEmpty()) {
+                    // MyBatis-Plus：Mapper 接口 extends BaseMapper<Entity>/BaseMapperPlus<Entity, Vo> → 实体 @TableName
+                    EntityTable et = mpTableCache.computeIfAbsent(c.id, k -> resolveMapperEntityTable(c, typesBySimple));
+                    if (et != null) {
+                        tables.add(et.table);
+                        source = et.derived ? "mybatis-plus-derived" : "mybatis-plus";
+                    }
+                }
                 String op = operationFromMethod(m, info);
                 Component comp = new Component();
                 comp.kind = "db";
@@ -238,10 +264,21 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
                 comp.attributes.put("sqlSource", source);
                 comp.implRefs.add(m.id);
                 comp.location = m.location;
-                comp.confidence = tables.isEmpty() ? 0.55 : ("xml".equals(source) ? 0.88 : 0.78);
+                comp.confidence = tables.isEmpty() ? 0.55
+                        : ("xml".equals(source) ? 0.88 : ("mybatis-plus-derived".equals(source) ? 0.7 : 0.78));
                 comp.evidence.add(new Evidence(fileOf(m.location), lineOf(m.location), "mybatis:mapper",
                         "Mapper " + c.name + "." + m.name + " op=" + op + (tables.isEmpty() ? "" : " tables=" + tables)));
                 res.components.add(comp);
+                if (tables.isEmpty()) {
+                    Map<String, Object> u = new LinkedHashMap<>();
+                    u.put("kind", "table_name");
+                    u.put("file", fileOf(m.location));
+                    u.put("line", lineOf(m.location));
+                    u.put("componentId", comp.id);
+                    u.put("expression", c.name + "." + m.name);
+                    u.put("detail", "Mapper 方法无法解析对应表（无 XML/注解 SQL，也无法从 MyBatis-Plus 实体解析）");
+                    res.unresolved.add(u);
+                }
 
                 for (String t : tables) {
                     Resource r = resources.computeIfAbsent("table:" + t, k -> {
@@ -485,11 +522,17 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
         if (sql == null) return tables;
         Matcher m = TABLE_PATTERN.matcher(sql);
         while (m.find()) {
-            String t = m.group(1);
-            int dot = t.lastIndexOf('.');
-            if (dot >= 0) t = t.substring(dot + 1);
-            t = t.replace("`", "").trim();
-            if (t.isEmpty() || SQL_STOP_WORDS.contains(t.toLowerCase())) continue;
+            String raw = m.group(1).replace("`", "").trim();
+            String low = raw.toLowerCase();
+            // 系统 schema 下的表（information_schema.* 等）不算业务表：不剥前缀后当业务表
+            String firstSeg = low.contains(".") ? low.substring(0, low.indexOf('.')) : low;
+            if (SYSTEM_SCHEMA_PREFIXES.contains(firstSeg + ".")) continue;
+            int dot = raw.lastIndexOf('.');
+            if (dot >= 0) raw = raw.substring(dot + 1);
+            String t = raw.trim();
+            String tl = t.toLowerCase();
+            if (t.isEmpty() || SQL_STOP_WORDS.contains(tl)) continue;
+            if (SYSTEM_TABLES.contains(tl) || tl.matches("pg_[a-z0-9_]+")) continue;
             tables.add(t);
         }
         return tables;
@@ -518,6 +561,84 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
             return "write";
         }
         return "read";
+    }
+
+    // ---------- MyBatis-Plus 实体表名 ----------
+
+    /**
+     * Mapper 接口 extends BaseMapper&lt;Entity&gt; / BaseMapperPlus&lt;Entity, Vo&gt; / MPJBaseMapper&lt;Entity&gt;
+     * → 实体 @TableName；无注解时按 MyBatis-Plus 默认驼峰转下划线（标 derived）。
+     */
+    private EntityTable resolveMapperEntityTable(CodeEntity mapper, Map<String, List<CodeEntity>> typesBySimple) {
+        if (mapper == null || mapper.superTypes == null) return null;
+        for (String st : mapper.superTypes) {
+            if (st == null) continue;
+            int lt = st.indexOf('<');
+            int gt = st.lastIndexOf('>');
+            if (lt < 0 || gt <= lt) continue;
+            String rawName = st.substring(0, lt).trim();
+            String superSimple = rawName.contains(".") ? rawName.substring(rawName.lastIndexOf('.') + 1) : rawName;
+            if (!superSimple.contains("Mapper")) continue;
+            List<String> args = splitTopLevelArgs(st.substring(lt + 1, gt));
+            if (args.isEmpty()) continue;
+            String first = args.get(0).trim();
+            if (first.contains("<")) first = first.substring(0, first.indexOf('<')).trim();
+            if (first.contains(".")) first = first.substring(first.lastIndexOf('.') + 1);
+            if (first.isEmpty() || first.length() == 1 || "?".equals(first)) continue; // 泛型占位 T / V
+            List<CodeEntity> cands = typesBySimple.get(first);
+            if (cands == null || cands.isEmpty()) continue;
+            CodeEntity entity = null;
+            for (CodeEntity cand : cands) {
+                if (mapper.service != null && mapper.service.equals(cand.service)) { entity = cand; break; }
+            }
+            if (entity == null) entity = cands.get(0);
+            EntityTable et = new EntityTable();
+            et.entityName = entity.name;
+            AnnotationInfo tn = entity.annotation("TableName");
+            if (tn != null) {
+                String v = firstNonBlank(tn.attr("value"), tn.attr("name"));
+                if (v != null && !v.isBlank()) {
+                    et.table = v.trim();
+                    return et;
+                }
+            }
+            et.table = snakeCase(entity.name);
+            et.derived = true;
+            return et;
+        }
+        return null;
+    }
+
+    private List<String> splitTopLevelArgs(String s) {
+        List<String> out = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '<') depth++;
+            else if (ch == '>') depth--;
+            else if (ch == ',' && depth == 0) {
+                out.add(s.substring(start, i));
+                start = i + 1;
+            }
+        }
+        out.add(s.substring(start));
+        return out;
+    }
+
+    private String snakeCase(String name) {
+        if (name == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            if (Character.isUpperCase(ch)) {
+                if (i > 0 && name.charAt(i - 1) != '_' && !Character.isUpperCase(name.charAt(i - 1))) sb.append('_');
+                sb.append(Character.toLowerCase(ch));
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
     }
 
     // ---------- helpers ----------

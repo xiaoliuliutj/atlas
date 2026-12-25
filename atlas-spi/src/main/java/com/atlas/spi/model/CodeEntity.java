@@ -24,6 +24,8 @@ public class CodeEntity {
     public String doc;
     public String returnType;
     public int arity;
+    /** 类型实体的父类/接口声明文本（含泛型实参），如 BaseMapperPlus<SysUser, SysUserVo> */
+    public List<String> superTypes = new ArrayList<>();
 
     public AnnotationInfo annotation(String simpleName) {
         if (annotations == null) return null;

@@ -669,7 +669,27 @@ export function parseGoSource({ relPath, source, ext = '.go', modulePath = '', s
             }
           } else if (typeNode?.type === 'interface_type') {
             kind = 'interface'
-            fields = collectByType(typeNode, 'method_elem').length
+            const methodSpecs = collectByType(typeNode, 'method_spec')
+            const specs = methodSpecs.length ? methodSpecs : collectByType(typeNode, 'method_elem')
+            fields = specs.length
+            const map = new Map()
+            for (const mSpec of specs) {
+              const nameNode = mSpec.childForFieldName?.('name')
+                || (mSpec.namedChildren || []).find((n) => n.type === 'field_identifier')
+              const mn = nameNode?.text || ''
+              if (!mn) continue
+              const retNode = [...(mSpec.namedChildren || [])].reverse()
+                .find((n) => n.type !== 'field_identifier' && n.type !== 'parameter_list' && n.type !== 'type_parameter_list')
+              map.set(mn, retNode?.text || '')
+            }
+            for (const el of typeNode.namedChildren || []) {
+              if (el.type === 'method_spec' || el.type === 'method_elem' || el.type === 'comment') continue
+              const tn = cleanTypeName(el) || el.text || ''
+              if (!tn || !/^[A-Za-z_]\w*$/.test(tn)) continue
+              map.set(tn, tn)
+              map.set(`${tn}:embedded`, '1')
+            }
+            if (map.size) decls.fields.push([name, map])
           }
           const id = `class:${relPath}#${name}`
           addEntity('class', name, spec, {

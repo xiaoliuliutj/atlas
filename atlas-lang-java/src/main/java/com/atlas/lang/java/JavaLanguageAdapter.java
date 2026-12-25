@@ -198,6 +198,7 @@ public class JavaLanguageAdapter implements LanguageAdapter {
                 ce.location = pf.rel + ":" + line(td);
                 ce.annotations = annotations(td);
                 ce.doc = javadocOf(td);
+                ce.superTypes = superTypeTexts(td);
                 ti.entity = ce;
                 batch.entities.add(ce);
                 batch.services.add(pf.module);
@@ -427,6 +428,18 @@ public class JavaLanguageAdapter implements LanguageAdapter {
         if (td.isEnumDeclaration()) return "enum";
         if (td.isRecordDeclaration()) return "record";
         return "class";
+    }
+
+    /** 父类/接口的声明文本（含泛型实参，如 BaseMapperPlus<SysUser, SysUserVo>），供框架适配器解析实体表名 */
+    private List<String> superTypeTexts(TypeDeclaration<?> td) {
+        List<String> out = new ArrayList<>();
+        if (td instanceof ClassOrInterfaceDeclaration cid) {
+            for (var t : cid.getExtendedTypes()) out.add(t.toString());
+            for (var t : cid.getImplementedTypes()) out.add(t.toString());
+        } else if (td instanceof com.github.javaparser.ast.body.RecordDeclaration rd) {
+            for (var t : rd.getImplementedTypes()) out.add(t.toString());
+        }
+        return out;
     }
 
     private List<AnnotationInfo> annotations(Node node) {

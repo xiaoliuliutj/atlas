@@ -157,6 +157,7 @@ public class ScanRunner {
             mergeResources(fw.resources, r.resources);
             fw.entryComponentIds.addAll(r.entryComponentIds);
             fw.extraEdges.addAll(r.extraEdges);
+            if (r.unresolved != null) fw.unresolved.addAll(r.unresolved);
         }
         // 外部适配器产出的组件 / 资源 / 入口
         mergeComponents(fw.components, extFw.components);
@@ -215,7 +216,8 @@ public class ScanRunner {
         graph.stats.put("componentsByKind", compKinds);
         graph.stats.put("flowsByDomainSize", flowDomains.size());
         graph.stats.put("languages", activeLanguages.stream().map(LanguageAdapter::id).toList());
-        List<Map<String, Object>> unresolved = extFw.unresolved == null ? List.of() : extFw.unresolved;
+        List<Map<String, Object>> unresolved = new ArrayList<>(fw.unresolved == null ? List.of() : fw.unresolved);
+        if (extFw.unresolved != null) unresolved.addAll(extFw.unresolved);
         graph.stats.put("unresolved", unresolved.size());
 
         store.writeAll(graph, flows, facts);

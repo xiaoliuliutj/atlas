@@ -25,7 +25,15 @@ export default {
   matches(recv) {
     if (!recv) return false
     const imp = recv.importSource || recv.constructorCallee?.importSource || ''
-    return /(^|\/)xorm\.io\/xorm(\/|$)/.test(imp) || /(^|\/)go-xorm\/xorm(\/|$)/.test(imp)
+    if (/(^|\/)xorm\.io\/xorm(\/|$)/.test(imp) || /(^|\/)go-xorm\/xorm(\/|$)/.test(imp)) return true
+    // 项目自研的 xorm 包装：接口/结构体内嵌或方法签名引用 xorm 类型（如 Gitea 的 db.Engine）
+    const defs = recv.defs || []
+    return defs.some((d) => {
+      const ti = d.transitiveImports
+      if (!ti) return false
+      const list = Array.isArray(ti) ? ti : [...ti]
+      return list.some((src) => /(^|\/)xorm\.io\/xorm(\/|$)/.test(src))
+    })
   },
 
   classify(steps) {

@@ -5,6 +5,17 @@
  */
 import { extractSqlTables, looksLikeSql } from '../parsers/sql.mjs'
 
+const SYSTEM_SCHEMAS = ['information_schema.', 'pg_catalog.', 'performance_schema.', 'mysql.', 'sys.']
+const SYSTEM_TABLES = new Set(['dual', 'pg_class', 'pg_namespace', 'pg_attribute', 'pg_index', 'pg_proc', 'pg_type', 'pg_tables', 'pg_database', 'pg_sequence', 'pg_sequences', 'pg_views', 'sqlite_master', 'sqlite_sequence'])
+function isSystemTable(table) {
+  const t = String(table || '').trim().toLowerCase()
+  if (!t) return true
+  if (SYSTEM_SCHEMAS.some((p) => t.startsWith(p))) return true
+  const short = t.split('.').pop()
+  if (/^pg_[a-z0-9_]+$/.test(short)) return true
+  return SYSTEM_TABLES.has(t) || SYSTEM_TABLES.has(short)
+}
+
 function dirOfFile(index, file) {
   return index.files.get(file)?.dir || '.'
 }
@@ -24,7 +35,9 @@ function tableSpecFromArg(arg) {
     return { kind: 'model', typeName: a.typeName, rawType: a.rawType || a.typeName, importSource: a.importSource || '', expr: a.text }
   }
   if (a.kind === 'identifier') {
-    if (a.localType) return { kind: 'model', typeName: a.localType, rawType: a.localRawType || a.localType, importSource: a.localImportSource || '', expr: a.text }
+    if (a.localType && !NON_MODEL_TYPE.test(a.localType)) {
+      return { kind: 'model', typeName: a.localType, rawType: a.localRawType || a.localType, importSource: a.localImportSource || '', expr: a.text }
+    }
     return { kind: 'expr', arg: a }
   }
   if (a.kind === 'selector' && a.fieldType) {
@@ -91,7 +104,11 @@ export function analyzeDataAccess(ctx) {
 
   function resolveTableSpec(spec, file) {
     if (!spec) return { status: 'unresolved', expr: '' }
-    if (spec.kind === 'literal' && spec.value) return { status: 'resolved', table: spec.value }
+    if (spec.kind === 'literal' && spec.value) {
+      // xorm 支持 "table alias" 写法：表名取第一段
+      const first = String(spec.value).trim().split(/\s+/)[0]
+      return { status: 'resolved', table: first }
+    }
     if (spec.kind === 'expr') {
       const r = resolver.resolveParts(spec.arg?.parts || [], file)
       if (r.resolved && r.value) return { status: 'resolved', table: r.value }
@@ -113,8 +130,7 @@ export function analyzeDataAccess(ctx) {
       // 项目差异脚本：模型没有 TableName() 时由脚本按命名规则 / tag 推导
       const viaScript = ctx.deltas?.modelTableName({ typeName: spec.typeName, rawType: spec.rawType, importSource: spec.importSource, file }, {})
       if (viaScript?.value) return { status: 'resolved', table: String(viaScript.value), via: 'script' }
-      if (spec.typeName) return { status: 'resolved', table: spec.typeName, lowConfidence: true }
-      return { status: 'unresolved', expr: spec.expr || spec.typeName || '' }
+      return { status: 'unresolved', expr: spec.expr || spec.typeName || '', reason: '模型无 TableName() 且无法按命名策略派生表名' }
     }
     return { status: 'unresolved', expr: spec.expr || '' }
   }
@@ -188,6 +204,7 @@ export function analyzeDataAccess(ctx) {
     for (const spec of specs) {
       const r = resolveTableSpec(spec, file)
       if (r.status === 'resolved' && r.table) {
+        if (isSystemTable(r.table)) continue
         if (seenTables.has(r.table)) continue
         seenTables.add(r.table)
         accesses.push({ op: op || 'read', table: r.table, line: site.line || 0, source: adapter.id, low: r.lowConfidence })
@@ -200,6 +217,7 @@ export function analyzeDataAccess(ctx) {
       if (!val || !looksLikeSql(val)) continue
       const parsed = extractSqlTables(val)
       for (const table of parsed.tables) {
+        if (isSystemTable(table)) continue
         if (seenTables.has(table)) continue
         seenTables.add(table)
         accesses.push({ op: parsed.relation === 'writes' ? 'write' : 'read', table, line: site.line || 0, source: `${adapter.id}:sql` })

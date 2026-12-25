@@ -344,6 +344,38 @@ export function buildIndex(projectRoot, results, entities, options = {}) {
     }
   }
 
+  // 3.5) 类型 def 的传递 import 来源（接口/结构体内嵌的包装类型，如项目自研的 xorm 包装接口）
+  for (const defs of typesByName.values()) {
+    for (const def of defs) {
+      const out = new Set()
+      for (const f of (def.fields ? def.fields.values() : [])) {
+        if (f && f.importSource) out.add(f.importSource)
+      }
+      def.transitiveImports = out
+    }
+  }
+  for (let pass = 0; pass < 8; pass += 1) {
+    let changed = false
+    for (const defs of typesByName.values()) {
+      for (const def of defs) {
+        for (const f of (def.fields ? def.fields.values() : [])) {
+          if (!f || !f.embedded || !f.type) continue
+          const simple = String(f.type).replace(/^\*+/, '').split('.').pop()
+          const cands = typesByName.get(simple) || []
+          const target = cands.find((d) => d.dir === def.dir) || (cands.length === 1 ? cands[0] : null)
+          if (!target || target === def || !target.transitiveImports) continue
+          for (const src of target.transitiveImports) {
+            if (!def.transitiveImports.has(src)) {
+              def.transitiveImports.add(src)
+              changed = true
+            }
+          }
+        }
+      }
+    }
+    if (!changed) break
+  }
+
   // 4) 实体 id → 分层信息（包装器模式等分析器需要）
   const entityById = new Map()
   for (const e of entities || []) entityById.set(e.id, e)
