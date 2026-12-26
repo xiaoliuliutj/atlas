@@ -218,11 +218,19 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
         Map<String, EntityTable> mpTableCache = new HashMap<>();
         for (CodeEntity c : facts.entities) {
             if (!isType(c)) continue;
-            boolean mapper = c.hasAnnotation("Mapper") || (c.role != null && c.role.contains("mapper"))
-                    || (c.qualifiedName != null && (c.qualifiedName.contains(".mapper.") || c.qualifiedName.contains(".dao.")));
+            boolean mapperInterface = "interface".equals(c.kind);
+            // MyBatis Mapper 是接口（@Mapper 注解可为任意类型）；.dao./.mapper. 包里还有包装类/Redis DAO 等非 Mapper 类型
+            boolean mapper = c.hasAnnotation("Mapper") || (mapperInterface
+                    && ((c.role != null && c.role.contains("mapper"))
+                    || (c.qualifiedName != null && (c.qualifiedName.contains(".mapper.") || c.qualifiedName.contains(".dao.")))));
             if (!mapper) continue;
+            // 泛型基座接口（BaseMapperPlus<T, V> extends BaseMapper<T>）：不是具体 Mapper，表由子接口实体决定，不产表也不记 unresolved
+            if (isGenericBaseMapper(c)) continue;
             MapperXml xml = mapperXmls.get(c.qualifiedName);
-            for (CodeEntity m : methodsByClass.getOrDefault(c.id, Collections.emptyList())) {
+            // MyBatis-Plus 实体表：Mapper 接口 extends BaseMapper<Entity>/BaseMapperPlus<Entity, Vo> → 实体 @TableName
+            EntityTable et = mpTableCache.computeIfAbsent(c.id, k -> resolveMapperEntityTable(c, typesBySimple));
+            List<CodeEntity> declaredMethods = methodsByClass.getOrDefault(c.id, Collections.emptyList());
+            for (CodeEntity m : declaredMethods) {
                 SqlInfo info = null;
                 String source = "unknown";
                 if (xml != null && xml.byMethod.containsKey(m.name)) {
@@ -242,13 +250,9 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
                     tables.addAll(xml.allTables);
                     if (!tables.isEmpty()) source = "xml-fragment";
                 }
-                if (tables.isEmpty()) {
-                    // MyBatis-Plus：Mapper 接口 extends BaseMapper<Entity>/BaseMapperPlus<Entity, Vo> → 实体 @TableName
-                    EntityTable et = mpTableCache.computeIfAbsent(c.id, k -> resolveMapperEntityTable(c, typesBySimple));
-                    if (et != null) {
-                        tables.add(et.table);
-                        source = et.derived ? "mybatis-plus-derived" : "mybatis-plus";
-                    }
+                if (tables.isEmpty() && et != null) {
+                    tables.add(et.table);
+                    source = et.derived ? "mybatis-plus-derived" : "mybatis-plus";
                 }
                 String op = operationFromMethod(m, info);
                 Component comp = new Component();
@@ -295,7 +299,60 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
                             c.name + "." + m.name + " -> " + t));
                 }
             }
+            // MyBatis-Plus 通用 CRUD：Mapper 接口没声明方法（CRUD 全靠继承 BaseMapper/BaseMapperPlus）→
+            // 表来自实体类；给该 Mapper 生成一条「基础 CRUD」db 组件，表名进资源清单
+            if (declaredMethods.isEmpty() && et != null) {
+                Component comp = new Component();
+                comp.kind = "db";
+                comp.framework = "mybatis";
+                comp.service = c.service;
+                comp.name = c.name + ":BaseMapper";
+                comp.id = "db-" + hash8(c.service + "|" + c.id + "|baseMapper");
+                comp.attributes.put("mapper", c.qualifiedName);
+                comp.attributes.put("method", "(BaseMapper CRUD)");
+                comp.attributes.put("tables", new ArrayList<>(List.of(et.table)));
+                comp.attributes.put("operation", "read/write");
+                comp.attributes.put("sqlSource", et.derived ? "mybatis-plus-derived" : "mybatis-plus");
+                comp.implRefs.add(c.id);
+                comp.location = c.location;
+                comp.confidence = et.derived ? 0.6 : 0.68;
+                comp.evidence.add(new Evidence(fileOf(c.location), lineOf(c.location), "mybatis:mapper",
+                        "Mapper " + c.name + " 继承 MyBatis-Plus BaseMapper → 实体表 " + et.table));
+                res.components.add(comp);
+                Resource r = resources.computeIfAbsent("table:" + et.table, k -> {
+                    Resource nr = new Resource();
+                    nr.id = "table:" + et.table;
+                    nr.kind = "table";
+                    nr.name = et.table;
+                    nr.service = c.service;
+                    return nr;
+                });
+                if (!r.operations.contains("read")) r.operations.add("read");
+                if (!r.operations.contains("write")) r.operations.add("write");
+                r.evidence.add(new Evidence(fileOf(c.location), lineOf(c.location), "mybatis:table",
+                        c.name + " (BaseMapper) -> " + et.table));
+            }
         }
+    }
+
+    /** 泛型基座接口（如 BaseMapperPlus<T, V> extends BaseMapper<T>）：实体类型是类型参数而不是具体实体 */
+    private boolean isGenericBaseMapper(CodeEntity c) {
+        if (c.superTypes == null) return false;
+        for (String st : c.superTypes) {
+            if (st == null) continue;
+            int lt = st.indexOf('<');
+            int gt = st.lastIndexOf('>');
+            if (lt < 0 || gt <= lt) continue;
+            String rawName = st.substring(0, lt).trim();
+            String simple = rawName.contains(".") ? rawName.substring(rawName.lastIndexOf('.') + 1) : rawName;
+            if (!simple.contains("Mapper")) continue;
+            List<String> args = splitTopLevelArgs(st.substring(lt + 1, gt));
+            if (args.isEmpty()) continue;
+            String first = args.get(0).trim();
+            if (first.contains("<")) first = first.substring(0, first.indexOf('<')).trim();
+            if (first.length() <= 1 || "?".equals(first)) return true;
+        }
+        return false;
     }
 
     private void extractMqListeners(FactBatch facts, FrameworkResult res, Map<String, Resource> resources) {
@@ -579,6 +636,8 @@ public class SpringFrameworkAdapter implements FrameworkAdapter {
             String rawName = st.substring(0, lt).trim();
             String superSimple = rawName.contains(".") ? rawName.substring(rawName.lastIndexOf('.') + 1) : rawName;
             if (!superSimple.contains("Mapper")) continue;
+            // Elasticsearch 文档 Mapper（Easy-Es 的 BaseEsMapper 等）不是 SQL 表：不混进业务表
+            if (superSimple.contains("EsMapper") || superSimple.startsWith("BaseEs")) continue;
             List<String> args = splitTopLevelArgs(st.substring(lt + 1, gt));
             if (args.isEmpty()) continue;
             String first = args.get(0).trim();

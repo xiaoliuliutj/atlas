@@ -4,6 +4,7 @@
  * （字面量 / 常量 / TableName() / 模型名兜底 / 原生 SQL）。
  */
 import { extractSqlTables, looksLikeSql } from '../parsers/sql.mjs'
+import { deriveTableName } from '../naming.mjs'
 
 const SYSTEM_SCHEMAS = ['information_schema.', 'pg_catalog.', 'performance_schema.', 'mysql.', 'sys.']
 const SYSTEM_TABLES = new Set(['dual', 'pg_class', 'pg_namespace', 'pg_attribute', 'pg_index', 'pg_proc', 'pg_type', 'pg_tables', 'pg_database', 'pg_sequence', 'pg_sequences', 'pg_views', 'sqlite_master', 'sqlite_sequence'])
@@ -34,6 +35,10 @@ function tableSpecFromArg(arg) {
   if (a.kind === 'call' && (a.callee?.field === 'TableName' || a.callee?.name === 'TableName') && a.typeName) {
     return { kind: 'model', typeName: a.typeName, rawType: a.rawType || a.typeName, importSource: a.importSource || '', expr: a.text }
   }
+  // new(Model) 与 &Model{} 等价：xorm/gorm 的 Table(new(X)) / Find(new(X)) 都用类型推表
+  if (a.kind === 'call' && a.callee?.name === 'new' && a.typeName && !NON_MODEL_TYPE.test(a.typeName)) {
+    return { kind: 'model', typeName: a.typeName, rawType: a.rawType || a.typeName, importSource: a.importSource || '', expr: a.text }
+  }
   if (a.kind === 'identifier') {
     if (a.localType && !NON_MODEL_TYPE.test(a.localType)) {
       return { kind: 'model', typeName: a.localType, rawType: a.localRawType || a.localType, importSource: a.localImportSource || '', expr: a.text }
@@ -61,6 +66,9 @@ function modelSpecFromArg(arg) {
   }
   if (a.kind === 'selector' && a.fieldType) {
     return { kind: 'model', typeName: a.fieldType, rawType: a.fieldRawType || a.fieldType, importSource: a.importSource || '', expr: a.text }
+  }
+  if (a.kind === 'call' && a.callee?.name === 'new' && a.typeName && /^[A-Za-z_]\w*$/.test(a.typeName) && !NON_MODEL_TYPE.test(a.typeName)) {
+    return { kind: 'model', typeName: a.typeName, rawType: a.rawType || a.typeName, importSource: a.importSource || '', expr: a.text }
   }
   return null
 }
@@ -102,7 +110,7 @@ export function analyzeDataAccess(ctx) {
     return cd ? cd.get(ref.name) || null : null
   }
 
-  function resolveTableSpec(spec, file) {
+  function resolveTableSpec(spec, file, adapterId) {
     if (!spec) return { status: 'unresolved', expr: '' }
     if (spec.kind === 'literal' && spec.value) {
       // xorm 支持 "table alias" 写法：表名取第一段
@@ -130,6 +138,21 @@ export function analyzeDataAccess(ctx) {
       // 项目差异脚本：模型没有 TableName() 时由脚本按命名规则 / tag 推导
       const viaScript = ctx.deltas?.modelTableName({ typeName: spec.typeName, rawType: spec.rawType, importSource: spec.importSource, file }, {})
       if (viaScript?.value) return { status: 'resolved', table: String(viaScript.value), via: 'script' }
+      // 命名策略派生：模型无 TableName() 时按 ORM 默认/项目配置的命名规则推表名（derived，低置信度）
+      // 只有「该位置指向的类型确实是 struct」才派生：切片别名（type IssueList []*Issue）等同名类型不能当表模型
+      const typeDefs = index.typesByName?.get(spec.typeName) || []
+      const useDir = dirOfFile(index, file)
+      const localDefs = typeDefs.filter((d) => d.dir === useDir)
+      // 同目录有定义就以同目录为准（切片别名不算模型）；同目录没有定义才按 import / 同名唯一 struct 认
+      const structDef = localDefs.find((d) => d.kind === 'struct')
+        || (!localDefs.length && (
+          (spec.importSource ? typeDefs.find((d) => d.importPath === spec.importSource && d.kind === 'struct') : null)
+          || typeDefs.find((d) => d.kind === 'struct')
+        ))
+      if (structDef) {
+        const derived = deriveTableName({ adapterId, typeName: spec.typeName, naming: ctx.naming })
+        if (derived) return { status: 'resolved', table: derived, via: 'derived', lowConfidence: true }
+      }
       return { status: 'unresolved', expr: spec.expr || spec.typeName || '', reason: '模型无 TableName() 且无法按命名策略派生表名' }
     }
     return { status: 'unresolved', expr: spec.expr || '' }
@@ -202,12 +225,12 @@ export function analyzeDataAccess(ctx) {
     const accesses = []
     const seenTables = new Set()
     for (const spec of specs) {
-      const r = resolveTableSpec(spec, file)
+      const r = resolveTableSpec(spec, file, adapter.id)
       if (r.status === 'resolved' && r.table) {
         if (isSystemTable(r.table)) continue
         if (seenTables.has(r.table)) continue
         seenTables.add(r.table)
-        accesses.push({ op: op || 'read', table: r.table, line: site.line || 0, source: adapter.id, low: r.lowConfidence })
+        accesses.push({ op: op || 'read', table: r.table, line: site.line || 0, source: r.via === 'derived' ? adapter.id + ':derived' : adapter.id, low: r.lowConfidence })
       } else if (r.status === 'unresolved') {
         accesses.push({ op: op || 'read', table: null, expr: r.expr || spec.expr || '', reason: r.reason || '', line: site.line || 0, source: adapter.id })
       }

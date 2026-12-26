@@ -26,6 +26,7 @@ import { analyzeRecon } from './analyzers/recon.mjs';
 import { CONVENTIONS_FILE, createCoverage, layerPrior, loadConventions, symbolRuleFor } from './conventions.mjs';
 import { consumerMatchers, dataAccessAdapters, facadesOf, producerAdapters, schedulerAdapters, wrappersOf } from './adapters/conventions.mjs';
 import { createDeltaRunner, loadDeltaScripts } from './deltas.mjs';
+import { detectNamingConfig } from './naming.mjs';
 
 const ROOT = process.env.ATLAS_PROJECT || process.cwd();
 const SKIP_DIRS = new Set(['vendor', '.git', 'node_modules', '.atlas', 'kitex_gen', 'testdata']);
@@ -559,6 +560,7 @@ const analyzerCtx = {
   conventions,
   coverage,
   deltas,
+  naming: detectNamingConfig(sources.values()),
   conventionConsumers: consumerMatchers(conventions, coverage),
 };
 

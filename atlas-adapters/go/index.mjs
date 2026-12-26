@@ -273,7 +273,8 @@ export function buildIndex(projectRoot, results, entities, options = {}) {
     for (const [typeName, fmap] of r.decls?.fields || []) typedFields.set(typeName, fmap)
     for (const e of r.entities || []) {
       if (e.type !== 'class') continue
-      const kind = e.attrs?.kind === 'interface' ? 'interface' : 'struct'
+      const rawKind = e.attrs?.kind
+      const kind = rawKind === 'interface' ? 'interface' : (rawKind === 'struct' ? 'struct' : 'type')
       const fields = new Map()
       const fmap = typedFields.get(e.name)
       if (fmap) {

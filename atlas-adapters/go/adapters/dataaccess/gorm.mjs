@@ -15,6 +15,8 @@ const CHAIN = new Set([
   'Debug', 'Session', 'Transaction', 'Begin', 'Commit', 'Rollback', 'Attrs', 'Assign', 'Clauses',
   'Distinct', 'Scopes', 'Error', 'Association', 'SavePoint', 'RollbackTo',
 ])
+// 仅用于把查询结果绑定到目标结构体的方法：目标类型不能当作表名来源
+const RESULT_BIND_ONLY = new Set(['Scan', 'ScanRows', 'Row', 'Rows'])
 
 export default {
   id: 'gorm',
@@ -43,6 +45,9 @@ export default {
   modelSpecFromStep(step, hctx) {
     const f = step.field
     if (!READ.has(f) && !WRITE.has(f)) return null
+    // Scan/ScanRows/Row/Rows 只是把结果绑到目标结构体（常见于 Raw 原生 SQL 的结果接收），
+    // 目标类型名不代表表（如 SkuStock 只是某张表的局部投影）——表名来自 Model/Table/Raw，不能由它派生
+    if (RESULT_BIND_ONLY.has(f)) return null
     for (const arg of step.args || []) {
       const spec = hctx.modelSpecFromArg(arg)
       if (spec) return spec
